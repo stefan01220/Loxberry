@@ -616,7 +616,9 @@ sub set_clouddns
 	require LoxBerry::JSON;
 	my $memfile = "$lbhomedir/log/system_tmpfs/clouddns_cache.json";
 	my $jsonobj = LoxBerry::JSON->new();
-	my $cache = $jsonobj->open(filename => $memfile);
+	# A damaged cache must not stop the script: continue with an empty one
+	my $cache = eval { $jsonobj->open(filename => $memfile) };
+	$cache = $jsonobj->parse('{}') if( ref($cache) ne 'HASH' );
 	my $cachekey = $miniservers{$msnr}{CloudURL};
 		
 	if(
