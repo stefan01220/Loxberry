@@ -198,6 +198,8 @@ function refresh_storage_$R::formid(currentpath) {
 			if (stor[i].GROUP == "net" && "$R::type_net" != "1") continue;
 			if (stor[i].GROUP == "usb" && "$R::type_usb" != "1") continue;
 			if (stor[i].GROUP == "local" && "$R::type_local" != "1") continue;
+			// No path: the storage folder could not be read, e.g. /media/usb does not exist
+			if (!stor[i].PATH) continue;
 			${R::formid}_storage[i+1] = stor[i].PATH;
 			option = \$('<option></option>').attr("value", i+1).text(stor[i].NAME);
 			if("$R::readwriteonly" == "1" && stor[i].WRITABLE == 0) {
