@@ -276,6 +276,64 @@ async def main():
 	await values(*many)
 	check("403 for all: pause after 5 different inputs", len(sent), 5)
 
+	await after(60)
+	check("403 for all: the next try asks 5 other inputs",
+	      (len(sent), len(set(sent))), (10, 10))
+	await after(60)
+	check("403 for all: the pause doubles", len(sent), 10)
+
+	# Inputs without rights come first, before a permitted one is tried.
+	setup(200)
+	answer.update({f"locked{i}": 403 for i in range(9)})
+	await values(*[(f"locked{i}", "1") for i in range(9)], ("free", "1"))
+	check("9 inputs without rights first: pause", ("free", "1") in sent, False)
+	await after(60)
+	check("9 inputs without rights first: one pause only", ("free", "1") in sent, True)
+
+	setup(200)
+	lost = [f"vi{i}" for i in range(6)]
+	await values(*many)
+	answer.update({vi: 403 for vi in lost})
+	await values(*[(vi, "2") for vi in lost], ("free", "1"))
+	await after(60)
+	check("6 inputs lose their rights: the others arrive after one pause", ("free", "1") in sent, True)
+	await values(*[(vi, "3") for vi in lost], ("free", "2"))
+	check("6 inputs lose their rights: no second pause", sent[-1], ("free", "2"))
+
+	setup(401)
+	await values(*many)
+	answer["*"] = 403
+	sent.clear()
+	await after(60)
+	await after(120)
+	check("403 after a 401 is the lock: one request per pause", len(sent), 2)
+
+	# The first refused values of each run of 5 must not get lost.
+	for use_udp in (False, True):
+		for pauses in (1, 3):
+			setup(403, use_udp=use_udp)
+			await values(*many)
+			for i in range(1, pauses):
+				await after(900)
+			answer["*"] = 200
+			sent.clear()
+			await after(900)
+			await after(1)
+			check(f"403 for all, over after {pauses} pause(s): all values arrive (UDP {use_udp})",
+			      sorted(sent), sorted(many))
+	setup(403)
+	await values(*many)
+	answer.update({"vi5": 403, "vi6": 403, "*": 200})
+	await after(60)
+	sent.clear()
+	await after(1)
+	await after(1)
+	await after(1)
+	check("inputs without rights get one more try, not more", sorted(sent), [("vi5", "1"), ("vi6", "1")])
+	for lang, word in (("de", "Rechte"), ("en", "rights")):
+		check(f"the notification mentions the rights ({lang})",
+		      word in gw.notify_message(gw._notify_events, {}, lang)[1], True)
+
 	setup(401)
 	await values(("locked", "1"), ("free", "1"))
 	answer.update({"locked": 403, "*": 200})
@@ -319,6 +377,19 @@ async def main():
 	await after(60)
 	await after(60)
 	check("one input that always fails does not hold back the others", ("free", "1") in sent, True)
+
+	for broken in ("a", "b", "c"):
+		setup(401)
+		await values(("a", "1"), ("b", "1"), ("c", "1"))
+		answer["*"] = 503
+		for _ in range(4):
+			await after(60)
+		answer.update({broken: 500, "*": 200})
+		sent.clear()
+		for _ in range(3):
+			await after(60)
+		check(f"nor when all have failed before ({broken})",
+		      sorted({vi for vi, _ in sent} | {broken}), ["a", "b", "c"])
 
 	setup(429)
 	await values(*many)
