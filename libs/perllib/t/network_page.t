@@ -38,6 +38,8 @@ command( 'ip', q(cat <<'X'
     link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff link-netnsid 0
 3: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000
     link/ether 02:00:00:00:00:02 brd ff:ff:ff:ff:ff:ff
+4: eth0.10@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000
+    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff
 X
 ) );
 
@@ -108,6 +110,11 @@ ok( $form =~ /<input id="netzwerkanschluss_eth0" [^>]*value="eth0"/, 'eth0@if5 i
 ok( $form !~ /eth0\@/, 'no name with @' );
 page(%static);
 like( slurp("$home/interfaces"), qr/^iface eth0 inet static$/m, 'static address is saved' );
+
+put( 'interfaces', "auto eth0.10\niface eth0.10 inet dhcp\n" );
+my $vlan = page();
+ok( $vlan =~ /<input id="netzwerkanschluss_eth0\.10" [^>]*value="eth0\.10"/, 'eth0.10@eth0 is offered as eth0.10' );
+ok( $vlan =~ /this\.value == "eth0\.10"/ && $vlan !~ /\$\('#netzwerkanschluss_/, 'interface with a dot is selected by its value' );
 
 # --- Invalid addresses: message instead of a crash, every message once ---
 sub refused {
