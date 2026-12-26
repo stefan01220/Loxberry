@@ -76,3 +76,7 @@ jobs:
             echo "::endgroup::"
           done
           exit $rc
+
+      - name: Python log tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_log.py

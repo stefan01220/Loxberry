@@ -30,12 +30,14 @@ import glob
 import os
 import sqlite3
 import subprocess
+import sys
+import threading
 import time as _time
 from datetime import datetime
 
 from . import system
 
-__version__ = "3.0.0.4"
+__version__ = "3.0.0.5"
 
 SEVERITYLIST = {
     0: "EMERGE", 1: "ALERT", 2: "CRITICAL", 3: "ERROR",
@@ -69,31 +71,37 @@ def _chown_loxberry(path):
 # Log session database (logs / logs_attr)
 # ---------------------------------------------------------------------------
 def _log_db_init():
+    """Open the log database, or return None if it cannot be used right now."""
     dbfile = _logdbfile()
+    dbh = None
     try:
-        dbh = sqlite3.connect(dbfile, timeout=5.0)
+        # A daemon logs from several threads (e.g. MQTT callbacks). LBLog
+        # serializes the access with its own lock.
+        dbh = sqlite3.connect(dbfile, timeout=5.0, check_same_thread=False)
+        dbh.execute("PRAGMA journal_mode = wal;")
+        dbh.execute("PRAGMA busy_timeout = 5000;")
+        dbh.execute("""CREATE TABLE IF NOT EXISTS logs (
+            PACKAGE VARCHAR(255) NOT NULL,
+            NAME VARCHAR(255) NOT NULL,
+            FILENAME VARCHAR (2048) NOT NULL,
+            LOGSTART DATETIME,
+            LOGEND DATETIME,
+            LASTMODIFIED DATETIME NOT NULL,
+            LOGKEY INTEGER PRIMARY KEY
+        )""")
+        dbh.execute("""CREATE TABLE IF NOT EXISTS logs_attr (
+            keyref INTEGER NOT NULL,
+            attrib VARCHAR(255) NOT NULL,
+            value VARCHAR(255),
+            PRIMARY KEY ( keyref, attrib )
+        )""")
+        dbh.commit()
     except sqlite3.Error as exc:
         if _DEBUG:
-            print("log_db_init connect: %s" % exc)
+            print("log_db_init: %s" % exc)
+        if dbh is not None:
+            dbh.close()
         return None
-    dbh.execute("PRAGMA journal_mode = wal;")
-    dbh.execute("PRAGMA busy_timeout = 5000;")
-    dbh.execute("""CREATE TABLE IF NOT EXISTS logs (
-        PACKAGE VARCHAR(255) NOT NULL,
-        NAME VARCHAR(255) NOT NULL,
-        FILENAME VARCHAR (2048) NOT NULL,
-        LOGSTART DATETIME,
-        LOGEND DATETIME,
-        LASTMODIFIED DATETIME NOT NULL,
-        LOGKEY INTEGER PRIMARY KEY
-    )""")
-    dbh.execute("""CREATE TABLE IF NOT EXISTS logs_attr (
-        keyref INTEGER NOT NULL,
-        attrib VARCHAR(255) NOT NULL,
-        value VARCHAR(255),
-        PRIMARY KEY ( keyref, attrib )
-    )""")
-    dbh.commit()
     _chown_loxberry(dbfile)
     return dbh
 
@@ -129,6 +137,16 @@ class LBLog(object):
         self.PLUGINTITLE = None
         self._isplugin = 0
         self._logend_called = False
+        self._lock = threading.RLock()
+        self._file_error_shown = False
+
+        # Continue the session of another process. Its logfile must never be
+        # deleted, therefore always append.
+        if self.dbkey and not self.nofile:
+            self.append = True
+            self._dbh = _log_db_init()
+            if not self._db(self._log_db_load_session) and not self.filename:
+                raise ValueError("No open log session with dbkey %s" % self.dbkey)
 
         if system.is_enabled(self.nosession):
             self.append = True
@@ -187,8 +205,14 @@ class LBLog(object):
                 except OSError:
                     pass
 
-        if not self.nofile and (system.is_enabled(self.nosession) or self.append):
+        if not self.nofile and self.append and not self.dbkey:
             self._dbh = _log_db_init()
+            self.dbkey = self._db(self._log_db_query_id)
+            if system.is_enabled(self.nosession):
+                if self.dbkey:
+                    self._db(self._log_db_load_attrs)
+                else:
+                    self.dbkey = self._db(self._log_db_logstart)
 
     # ------------------------------------------------------------------
     def loglevel_get(self):
@@ -203,27 +227,43 @@ class LBLog(object):
     # ------------------------------------------------------------------
     def _open(self):
         if self._fh is None and not self.nofile:
-            self._fh = open(self.filename, "a", encoding="utf-8")
+            try:
+                self._fh = open(self.filename, "a", encoding="utf-8",
+                                errors="backslashreplace")
+            except OSError as exc:
+                self._file_error(exc)
+                return
             # A logfile created by root belongs to loxberry, so that
             # log_maint.pl (runs as loxberry) can gzip and truncate it (#1612)
             if os.geteuid() == 0:
                 _chown_loxberry(self.filename)
 
+    def _file_error(self, exc):
+        """A log that cannot be written must not stop the script."""
+        if not self._file_error_shown:
+            self._file_error_shown = True
+            sys.stderr.write("LBLog: cannot write logfile %s: %s\n" % (self.filename, exc))
+
     def close(self):
-        if self._fh is not None:
-            try:
-                self._fh.close()
-            except Exception:
-                pass
-            self._fh = None
+        with self._lock:
+            if self._fh is not None:
+                try:
+                    self._fh.close()
+                except Exception as exc:
+                    self._file_error(exc)
+                self._fh = None
 
     # ------------------------------------------------------------------
     def write(self, severity, s):
+        with self._lock:
+            self._write(severity, str(s))
+
+    def _write(self, severity, s):
         # Periodic session existence check (re-create if the row is gone)
         if not self.nofile and (not self._next_db_check or _time.time() > self._next_db_check):
             if self._dbh is None:
                 self._dbh = _log_db_init()
-            self._recreate_session()
+            self._db(self._recreate_session)
             self._next_db_check = _time.time() + 120
 
         # Dynamic loglevel change from the plugin database
@@ -246,6 +286,8 @@ class LBLog(object):
         # Track highest severity (lowest number)
         if severity >= 0 and (self.STATUS is None or severity < int(self.STATUS)):
             self.STATUS = str(severity)
+            # Store it now: the script may end without LOGEND
+            self._db(self._log_db_store_status)
 
         # Collect attention messages (warnings and worse)
         if 0 <= severity <= 4:
@@ -271,45 +313,57 @@ class LBLog(object):
             if not self.nofile and self.loglevel != 0:
                 self._open()
                 if self._fh:
-                    self._fh.write(string)
+                    try:
+                        self._fh.write(string)
+                    except OSError as exc:
+                        self._file_error(exc)
             if self.stderr:
-                import sys
                 sys.stderr.write(string)
             if self.stdout:
-                import sys
                 sys.stdout.write(string)
 
     # ------------------------------------------------------------------
     # Severity methods
+    def _msg(self, severity, s):
+        with self._lock:
+            self.write(severity, s)
+            self.close()
+
     def DEB(self, s):
-        self.write(7, s); self.close()
+        self._msg(7, s)
 
     def INF(self, s):
-        self.write(6, s); self.close()
+        self._msg(6, s)
 
     def OK(self, s):
-        self.write(5, s); self.close()
+        self._msg(5, s)
 
     def WARN(self, s):
-        self.write(4, s); self.close()
+        self._msg(4, s)
 
     def ERR(self, s):
-        self.write(3, s); self.close()
+        self._msg(3, s)
 
     def CRIT(self, s):
-        self.write(2, s); self.close()
+        self._msg(2, s)
 
     def ALERT(self, s):
-        self.write(1, s); self.close()
+        self._msg(1, s)
 
     def EMERGE(self, s):
-        self.write(0, s); self.close()
+        self._msg(0, s)
 
     # ------------------------------------------------------------------
     def LOGSTART(self, s=""):
+        with self._lock:
+            self._logstart(str(s))
+
+    def _logstart(self, s):
+        # With nofile there may be no filename at all
+        file_exists = bool(self.filename) and os.path.exists(self.filename)
         if not system.is_enabled(self.nosession):
             try:
-                self.LOGSTARTBYTE = os.path.getsize(self.filename) if os.path.exists(self.filename) else 0
+                self.LOGSTARTBYTE = os.path.getsize(self.filename) if file_exists else 0
             except OSError:
                 self.LOGSTARTBYTE = 0
             self.write(-2, "=" * 80)
@@ -329,7 +383,7 @@ class LBLog(object):
             self.PLUGINTITLE = plugin.get("PLUGINDB_TITLE")
             self._isplugin = 1
 
-        if not system.is_enabled(self.nosession) or not os.path.exists(self.filename):
+        if not system.is_enabled(self.nosession) or not file_exists:
             self.write(-1, "<INFO> LoxBerry Version %s %s" % (system.lbversion(), is_file_str))
             if plugin:
                 self.write(-1, "<INFO> %s Version %s" % (
@@ -343,10 +397,14 @@ class LBLog(object):
             if self._dbh is None:
                 self._dbh = _log_db_init()
             if not system.is_enabled(self.nosession):
-                self.dbkey = self._log_db_logstart()
+                self.dbkey = self._db(self._log_db_logstart)
         self.close()
 
     def LOGEND(self, s=""):
+        with self._lock:
+            self._logend(str(s))
+
+    def _logend(self, s):
         if not system.is_enabled(self.nosession):
             if s:
                 self.write(-2, "<LOGEND> " + s)
@@ -359,13 +417,64 @@ class LBLog(object):
             if self._dbh is None:
                 self._dbh = _log_db_init()
             if not self.dbkey:
-                self.dbkey = self._log_db_query_id()
-            self._log_db_logend()
+                self.dbkey = self._db(self._log_db_query_id)
+            self._db(self._log_db_logend)
         self._logend_called = True
         self.close()
 
     # ------------------------------------------------------------------
     # DB helpers
+    def _db(self, func):
+        """Run a DB helper. If the database is locked, damaged or gone, the
+        logfile is still written and the script goes on."""
+        try:
+            return func()
+        except sqlite3.Error as exc:
+            if _DEBUG:
+                print("log database: %s" % exc)
+            try:
+                # Otherwise an open transaction would lock out everyone else
+                self._dbh.rollback()
+            except sqlite3.Error:
+                pass
+            return None
+
+    def _log_db_load_session(self):
+        """Take over package, name, filename and the attributes of the session
+        self.dbkey. Returns None if it does not exist or is finished."""
+        if self._dbh is None:
+            return None
+        row = self._dbh.execute(
+            "SELECT PACKAGE, NAME, FILENAME FROM logs WHERE LOGKEY = ? AND LOGEND IS NULL;",
+            (self.dbkey,)).fetchone()
+        if not row:
+            return None
+        self.package, self.name, self.filename = row
+        attrs = self._log_db_load_attrs()
+        if self.loglevel is None and attrs.get("loglevel"):
+            self.loglevel = int(_numify(attrs["loglevel"]))
+        return self.dbkey
+
+    def _log_db_load_attrs(self):
+        attrs = dict(self._dbh.execute(
+            "SELECT attrib, value FROM logs_attr WHERE keyref = ?;", (self.dbkey,)))
+        self.STATUS = attrs.get("STATUS")
+        self.ATTENTIONMESSAGES = attrs.get("ATTENTIONMESSAGES") or ""
+        self.LOGSTARTMESSAGE = attrs.get("LOGSTARTMESSAGE")
+        self.LOGSTARTBYTE = attrs.get("LOGSTARTBYTE") or 0
+        return attrs
+
+    def _log_db_store_status(self):
+        """Store STATUS, unless the session already has a more severe one."""
+        if self._dbh is None or not self.dbkey:
+            return
+        self._dbh.execute(
+            "INSERT OR REPLACE INTO logs_attr (keyref, attrib, value) "
+            "SELECT ?, 'STATUS', ? WHERE NOT EXISTS (SELECT 1 FROM logs_attr "
+            "WHERE keyref = ? AND attrib = 'STATUS' AND CAST(value AS INTEGER) <= ?);",
+            (self.dbkey, self.STATUS, self.dbkey, int(self.STATUS)))
+        self._dbh.commit()
+
     def _log_db_query_id(self):
         if not self.filename or self._dbh is None:
             return None
@@ -377,6 +486,10 @@ class LBLog(object):
     def _log_db_logstart(self):
         if self._dbh is None or not self.package or not self.name or not self.filename:
             return None
+        plugin = system.plugindata(self.package)
+        if plugin and plugin.get("PLUGINDB_TITLE"):
+            self.PLUGINTITLE = plugin.get("PLUGINDB_TITLE")
+            self._isplugin = 1
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cur = self._dbh.execute(
             "INSERT INTO logs (PACKAGE, NAME, FILENAME, LOGSTART, LASTMODIFIED) VALUES (?, ?, ?, ?, ?);",
@@ -423,15 +536,12 @@ class LBLog(object):
         if row:
             return
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        try:
-            self._dbh.execute(
-                "INSERT INTO logs (PACKAGE, NAME, FILENAME, LOGSTART, LASTMODIFIED, LOGKEY) "
-                "VALUES (?, ?, ?, ?, ?, ?);",
-                (self.package, self.name, self.filename, now, now, self.dbkey))
-            self._store_attrs(self.dbkey)
-            self._dbh.commit()
-        except sqlite3.Error:
-            pass
+        self._dbh.execute(
+            "INSERT INTO logs (PACKAGE, NAME, FILENAME, LOGSTART, LASTMODIFIED, LOGKEY) "
+            "VALUES (?, ?, ?, ?, ?, ?);",
+            (self.package, self.name, self.filename, now, now, self.dbkey))
+        self._store_attrs(self.dbkey)
+        self._dbh.commit()
 
 
 def _numify(value):
