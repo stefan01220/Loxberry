@@ -40,15 +40,18 @@ if [ ! "$MANUALCFG" ] || [ "$MANUALCFG" = 'null' ] || [ "$MANUALCFG" = 'false' ]
 	#
 	# End: Workaround
 	#
-	JSON=`jq ".Log2ram.Manualconfigured = \"0\"" $LBHOMEDIR/config/system/general.json`
-	JSON=`echo $JSON | jq ".Log2ram.Ramlog = \"$RAM_LOG\""`
-	JSON=`echo $JSON | jq ".Log2ram.Size = \"$SIZE\""`
-	JSON=`echo $JSON | jq ".Log2ram.Zl2r = \"$ZL2R\""`
-	JSON=`echo $JSON | jq ".Log2ram.Compalg = \"$COMP_ALG\""`
-	JSON=`echo $JSON | jq ".Log2ram.Logdisksize = \"$LOG_DISK_SIZE\""`
-	echo $JSON | jq "." > $LBHOMEDIR/config/system/general.json.new
-	mv $LBHOMEDIR/config/system/general.json.new $LBHOMEDIR/config/system/general.json
-	chown loxberry:loxberry $LBHOMEDIR/config/system/general.json
+	# Replace general.json only if jq was successful: with a full disk, a damaged
+	# file or without jq the new file would be empty
+	GENERALJSON="$LBHOMEDIR/config/system/general.json"
+	if jq --arg ramlog "$RAM_LOG" --arg size "$SIZE" --arg zl2r "$ZL2R" --arg compalg "$COMP_ALG" --arg logdisksize "$LOG_DISK_SIZE" \
+		'.Log2ram.Manualconfigured = "0" | .Log2ram.Ramlog = $ramlog | .Log2ram.Size = $size | .Log2ram.Zl2r = $zl2r | .Log2ram.Compalg = $compalg | .Log2ram.Logdisksize = $logdisksize' \
+		"$GENERALJSON" > "$GENERALJSON.new" && [ -s "$GENERALJSON.new" ]; then
+		mv "$GENERALJSON.new" "$GENERALJSON"
+		chown loxberry:loxberry "$GENERALJSON"
+	else
+		echo "Could not write the defaults to $GENERALJSON, file is left unchanged."
+		rm -f "$GENERALJSON.new"
+	fi
 else
 	echo "Using config from $LBHOMEDIR/config/system/general.json..."
 	RAM_LOG=`jq -r '.Log2ram.Ramlog' $LBHOMEDIR/config/system/general.json`
@@ -235,9 +238,20 @@ stop)
 		sqlite3 $LBHOMEDIR/log/system_tmpfs/logs_sqlite.dat ".backup '$LBHOMEDIR/log/system/logs_sqlite.dat.bkp'"
 	fi
 	
-	if [ -e /run/shm/clouddns_cache.json ]; then
-        	echo "Backup CloudDNS cache to SD..."
-		cp -f $LBHOMEDIR/log/system_tmpfs/clouddns_cache.json $LBHOMEDIR/log/system/clouddns_cache.bkp
+	if [ -e $LBHOMEDIR/log/system_tmpfs/clouddns_cache.json ]; then
+		# Only a valid file: Perl scripts die with a damaged cache, and without a
+		# backup the next boot starts with an empty one
+		CACHEBKP="$LBHOMEDIR/log/system/clouddns_cache.bkp"
+		# (checked with Perl: jq 1.6 accepts an empty file and NUL bytes at the end)
+		if perl -MJSON -e 'local $/; my $json = eval { from_json(<STDIN>) }; exit( ref($json) eq "HASH" ? 0 : 1 )' \
+			< "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" > /dev/null 2>&1 \
+			&& cp -f "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" "$CACHEBKP.new"; then
+			echo "Backup CloudDNS cache to SD..."
+			mv -f "$CACHEBKP.new" "$CACHEBKP"
+		else
+			echo "CloudDNS cache is damaged or could not be saved, no backup."
+			rm -f "$CACHEBKP.new" "$CACHEBKP"
+		fi
 	fi
 	
 	exit 0

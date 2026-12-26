@@ -29,4 +29,4 @@ echo "Installing $(wc -l < /tmp/install.txt) of $(wc -l < /tmp/wanted.txt) packa
 comm -23 /tmp/wanted.txt /tmp/available.txt | sed 's/^/  not available: /'
 
 xargs -a /tmp/install.txt apt-get install -y -qq --no-install-recommends \
-	git ca-certificates > /dev/null
+	git ca-certificates jq > /dev/null
