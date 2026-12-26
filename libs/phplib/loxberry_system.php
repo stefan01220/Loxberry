@@ -142,13 +142,13 @@ class LBSystem
 			return LBSystem::$lang; }
 		
 		// error_log("Will detect language");
-		if (isset($_GET["lang"])) {
+		if (!empty($_GET["lang"])) {
 			LBSystem::$lang = substr($_GET["lang"], 0, 2);
 			// error_log("Language " . LBSystem::$lang . " detected from Query string");
 			return LBSystem::$lang;
 		}
-		if (isset($_POST["lang"])) {
-			LBSystem::$lang = substr($_GET["lang"], 0, 2);
+		if (!empty($_POST["lang"])) {
+			LBSystem::$lang = substr($_POST["lang"], 0, 2);
 			// error_log("Language " . LBSystem::$lang . " detected from post data");
 			return LBSystem::$lang;
 		}
@@ -894,7 +894,7 @@ public static function plugindb_changed_time()
 					$sq2 = strpos( $resp_ip, ']' );
 					if ( $sq2 !== FALSE ) {
 						$miniservers[$msnr]['IPAddress'] = substr( $resp_ip, $sq1+1, $sq2-1 );
-						$miniservers[$msnr]['Port'] = substr( $resp_ip, $sq2+2 );
+						$miniservers[$msnr]['PortHttps'] = substr( $resp_ip, $sq2+2 );
 					}
 				} else {
 					list( $miniservers[$msnr]['IPAddress'], $miniservers[$msnr]['PortHttps'] ) =  explode(":",$resp_ip, 2);
@@ -1435,7 +1435,7 @@ function currtime($format = 'hr')
 		$timestr = date('Ymd_His') . '_' . $usec;
 	}
 	elseif ($format == 'iso') {
-		$timestr = date('"Y-m-d\TH:i:sO"', time());
+		$timestr = date('Y-m-d\TH:i:sO', time());
 	}
 	return $timestr;
 }
