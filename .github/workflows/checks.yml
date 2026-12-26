@@ -62,6 +62,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: prove -I libs/perllib libs/perllib/t
 
+      - name: Python io tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_io.py
+
       - name: Python tests
         if: ${{ !cancelled() }}
         run: |

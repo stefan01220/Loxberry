@@ -19,6 +19,7 @@ characters, so they cannot be keyword arguments).
 
 from __future__ import annotations
 
+import atexit
 import json as _json
 import os
 import re
@@ -33,9 +34,11 @@ __version__ = "3.0.0.1"
 
 UDP_DELIMITER = "="
 MEM_SENDALL_SEC = 3600
+MQTT_EXIT_TIMEOUT_SEC = 3   # longest wait for unsent messages at script end
 
 _udpsockets = {}     # {(msnr, udpport): socket}
 _mqtt_client = None   # module-global MQTT client (like Perl $mqtt)
+_mqtt_last = None     # result object of the last published message
 
 
 def _ms(msnr):
@@ -46,6 +49,20 @@ def _ms(msnr):
 # ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------
+def _response_text(resp):
+    """Body of a response as text.
+
+    Without a charset in the header, requests reads text/* as Latin-1, but the
+    Miniserver sends UTF-8: umlauts would be garbled.
+    """
+    if "charset" not in resp.headers.get("Content-Type", "").lower():
+        try:
+            return resp.content.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    return resp.text
+
+
 def mshttp_call(msnr, command):
     """Miniserver REST call. Returns (value, code, raw_response)."""
     ms = _ms(msnr)
@@ -62,7 +79,7 @@ def mshttp_call(msnr, command):
         return (None, None, None)
     if resp.status_code < 200 or resp.status_code >= 300:
         return (None, resp.status_code, None)
-    raw = resp.text
+    raw = _response_text(resp)
     mv = re.search(r'value="(.*?)"', raw)
     mc = re.search(r'Code="(.*?)"', raw)
     return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw)
@@ -98,11 +115,12 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
     # error=0 on success (PHP-style bugfix; the Perl master leaves it 1)
     info["error"] = 0
     info["message"] = "Request ok"
-    content = resp.text
+    content = _response_text(resp)
     if filename is not None:
         try:
-            with open(filename, "w", encoding="utf-8") as fh:
-                fh.write(content)
+            # The unchanged bytes: the file may be binary (image, backup)
+            with open(filename, "wb") as fh:
+                fh.write(resp.content)
             info["filename"] = filename
         except OSError as exc:
             info["error"] = 1
@@ -371,19 +389,43 @@ def mqtt_connect():
         return None
 
     _mqtt_client = client
+    atexit.register(_mqtt_flush, client)
     return _mqtt_client
+
+
+def _mqtt_flush(client):
+    """Wait at script end until the published messages have left.
+
+    paho sends from a background thread that dies with the script. The answer
+    of the broker to the login has to be read too: closing a connection with
+    unread data resets it, and the broker may drop what it has not read yet.
+    """
+    if _mqtt_last is None:
+        return
+    endtime = _time.monotonic() + MQTT_EXIT_TIMEOUT_SEC
+    try:
+        while _time.monotonic() < endtime:
+            if client.is_connected() and _mqtt_last.is_published():
+                break
+            _time.sleep(0.01)
+    except Exception:
+        pass
 
 
 def mqtt_set(topic, value, retain=False):
     """Publish (or retain) a value to an MQTT topic. Returns the topic or None."""
+    global _mqtt_last
     client = mqtt_connect()
     if client is None:
         return None
     try:
-        client.publish(topic, value, retain=bool(retain))
-        return topic
+        info = client.publish(topic, value, retain=bool(retain))
     except Exception:
         return None
+    if info.rc != 0:
+        return None
+    _mqtt_last = info
+    return topic
 
 
 def mqtt_retain(topic, value):
