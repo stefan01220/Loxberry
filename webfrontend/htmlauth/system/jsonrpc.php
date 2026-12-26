@@ -55,7 +55,7 @@ if(!empty($fromstdout) && isset($reply)) {
 	$response = is_array($jsondata) ? $jsondata[0] : $jsondata;
 	if(!isset($response->error) && $response->result == null ) {
 		$response->result = $fromstdout;
-		$reply = json_encode($jsondata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK );
+		$reply = json_encode($jsondata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
 		// error_log("New json data: $reply");
 	}
 }

@@ -57,6 +57,13 @@ $answer = rpc( [ call( 5, 'var_dump', 6 ) ] );
 is( ref $answer, 'ARRAY', 'batch: the answer is an array' );
 like( $answer->[0]{result}, qr/int\(6\)/, 'batch: the printed text is the result' );
 
+$answer = rpc( call( '007', 'var_dump', 5 ) );
+is( $answer->{jsonrpc}, '2.0', 'function prints text: the version is still 2.0' );
+is( $answer->{id}, '007', 'function prints text: the id is not changed' );
+
+$answer = rpc( [ call( 7, 'var_dump', 5 ), call( 8, 'strtoupper', '007' ) ] );
+is( $answer->[1]{result}, '007', 'batch: the other results are not changed' );
+
 $answer = rpc( call( 6, 'does_not_exist' ) );
 is( $answer->{error}{code}, -32601, 'unknown function: method not found' );
 
