@@ -86,9 +86,10 @@ my %netcfg;
 my $jsonobj = LoxBerry::System::General->new();
 my $cfg = $jsonobj->open();
 
-# Migrate: remove deprecated Network section from general.json
-if (exists $cfg->{Network}) {
-	delete $cfg->{Network};
+# Migrate: remove deprecated network settings from general.json
+# The name of the LoxBerry (My LoxBerry page) is still stored in this section
+if (my @deprecated = grep { $_ ne 'Friendlyname' } keys %{ $cfg->{Network} // {} }) {
+	delete @{ $cfg->{Network} }{@deprecated};
 	$jsonobj->write();
 }
 
