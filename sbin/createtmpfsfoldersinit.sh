@@ -239,8 +239,17 @@ stop)
 	fi
 	
 	if [ -e $LBHOMEDIR/log/system_tmpfs/clouddns_cache.json ]; then
-        	echo "Backup CloudDNS cache to SD..."
-		cp -f $LBHOMEDIR/log/system_tmpfs/clouddns_cache.json $LBHOMEDIR/log/system/clouddns_cache.bkp
+		# Only a valid file: Perl scripts die with a damaged cache, and without a
+		# backup the next boot starts with an empty one
+		CACHEBKP="$LBHOMEDIR/log/system/clouddns_cache.bkp"
+		if jq -e 'type == "object"' "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" > /dev/null 2>&1 \
+			&& cp -f "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" "$CACHEBKP.new"; then
+			echo "Backup CloudDNS cache to SD..."
+			mv -f "$CACHEBKP.new" "$CACHEBKP"
+		else
+			echo "CloudDNS cache is damaged or could not be saved, no backup."
+			rm -f "$CACHEBKP.new" "$CACHEBKP"
+		fi
 	fi
 	
 	exit 0
