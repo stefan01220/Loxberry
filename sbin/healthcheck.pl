@@ -1157,23 +1157,11 @@ sub check_cputemp
 			# $output = "10003";
 			# $output = "5";
 			
-			my $byte1 = length($output)>0 ? substr( $output, -2 ) : 0 ;
-			my $byte2 = length($output)>=3 ? substr( $output, -4, 2 ) : 0;
-			my $byte3 = length($output)>=5 ? substr( $output, -6, 2 ) : 0;
-					
-			# print STDERR "Byte3 | Byte2 | Byte1\n";
-			# print STDERR "  $byte3  |  $byte2  |  $byte1\n";
-			
-			my @bits;
+			# The kernel writes this value in hexadecimal digits without 0x
+			my $throttled = hex($output);
+
 			# See https://github.com/LoxBerry-Project/Loxberry/issues/952
-			$bits[0] = ($byte1 >> 0) & 0x01;
-			$bits[1] = ($byte1 >> 1) & 0x01;
-			$bits[2] = ($byte1 >> 2) & 0x01;
-			$bits[3] = ($byte1 >> 3) & 0x01;
-			$bits[16] = ($byte3 >> 0) & 0x01;
-			$bits[17] = ($byte3 >> 1) & 0x01;
-			$bits[18] = ($byte3 >> 2) & 0x01;
-			$bits[19] = ($byte3 >> 3) & 0x01;
+			my @bits = map { ($throttled >> $_) & 0x01 } (0 .. 19);
 
 			if($bits[19]) {
 				$result{'status'} = '4';
@@ -1212,11 +1200,14 @@ sub check_cputemp
 			$notemp = 1;
 		}
 
-		if ($getthrottled) {
-			$message .= "Since last reboot the cpu never reached Raspberry's soft or critical temperature limit. This is fine.";
-			$result{'status'} = '5' if (!$result{'status'});
+		if ($result{'status'}) {
+			# A limit was reached: keep the status, the message is complete
 		}
-		elsif (!$result{'status'} && !$notemp) {
+		elsif ($getthrottled) {
+			$message .= "Since last reboot the cpu never reached Raspberry's soft or critical temperature limit. This is fine.";
+			$result{'status'} = '5';
+		}
+		elsif (!$notemp) {
 			$message .= "Current cpu temperature is fine.";
 			$result{'status'} = '5';
 		}
@@ -1277,23 +1268,11 @@ sub check_voltage
 			# $output = "10003";
 			# $output = "5";
 			
-			my $byte1 = substr( $output, -2 );
-			my $byte2 = substr( $output, -4, 2 );
-			my $byte3 = substr( $output, -6, 2 );
-					
-			# print STDERR "Byte3 | Byte2 | Byte1\n";
-			# print STDERR "  $byte3  |  $byte2  |  $byte1\n";
-			
-			my @bits;
+			# The kernel writes this value in hexadecimal digits without 0x
+			my $throttled = hex($output);
+
 			# See https://github.com/LoxBerry-Project/Loxberry/issues/952
-			$bits[0] = ($byte1 >> 0) & 0x01;
-			$bits[1] = ($byte1 >> 1) & 0x01;
-			$bits[2] = ($byte1 >> 2) & 0x01;
-			$bits[3] = ($byte1 >> 3) & 0x01;
-			$bits[16] = ($byte3 >> 0) & 0x01;
-			$bits[17] = ($byte3 >> 1) & 0x01;
-			$bits[18] = ($byte3 >> 2) & 0x01;
-			$bits[19] = ($byte3 >> 3) & 0x01;
+			my @bits = map { ($throttled >> $_) & 0x01 } (0 .. 19);
 
 			if($bits[0]) {
 				$result{'status'} = '3';
