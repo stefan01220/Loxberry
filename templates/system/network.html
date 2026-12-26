@@ -46,7 +46,7 @@
 					<label id="labelnetzwerkssid"><TMPL_VAR NETWORK.LABEL_WIRELESS></label>
 				</div>
 				<div class="lb-form-field" style="display:flex;gap:var(--lb-space-sm)">
-					<input class="lb-input" value="<TMPL_VAR NETWORK.SSID>" id='netzwerkssid' name='netzwerkssid' type='text' data-validation-error-msg="<TMPL_VAR NETWORK.ERR_NOVALIDSSID>" data-validation-rule="special:ssid">
+					<input class="lb-input" value="<TMPL_VAR ESCAPE=HTML NETWORK.SSID>" id='netzwerkssid' name='netzwerkssid' type='text' data-validation-error-msg="<TMPL_VAR NETWORK.ERR_NOVALIDSSID>" data-validation-rule="special:ssid">
 					<a class="lb-btn lb-btn-sm" href="#" id="btnlistnetworks"
 						onClick="window.open('/admin/system/tools/listnetworks.cgi?lang=<TMPL_VAR LANG>',
 						'NewWindow2','scrollbars=true,toolbar=no,location=no,directories=no,status=no,menubar=no,copyhistory=no,width=1000,height=600')">
@@ -60,7 +60,7 @@
 					<label id="labelnetzwerkschluessel"><TMPL_VAR NETWORK.LABEL_NETWORKKEY></label>
 				</div>
 				<div class="lb-form-field">
-					<input class="lb-input" value="<TMPL_VAR NETWORK.WPA>" id='netzwerkschluessel' name='netzwerkschluessel' type='password' data-validation-error-msg="<TMPL_VAR NETWORK.ERR_NOVALIDWPA>" data-validation-rule="special:wpa">
+					<input class="lb-input" value="<TMPL_VAR ESCAPE=HTML NETWORK.WPA>" id='netzwerkschluessel' name='netzwerkschluessel' type='password' data-validation-error-msg="<TMPL_VAR NETWORK.ERR_NOVALIDWPA>" data-validation-rule="special:wpa">
 				</div>
 			</div>
 
@@ -186,7 +186,8 @@
 	$( document ).ready(function()
 	{
 		// Set values from config file
-		$('#netzwerkanschluss_<TMPL_VAR netzwerkanschluss>').prop("checked", true);
+		// Not by id: a dot in the name (VLAN eth0.10) has a special meaning in a selector
+		$("input[name='netzwerkanschluss']").filter(function() { return this.value == "<TMPL_VAR ESCAPE=JS netzwerkanschluss>"; }).prop("checked", true);
 		$('#netzwerkadressen_<TMPL_VAR netzwerkadressen>').prop("checked", true);
 
 		netzwerkadressen_IPv6 = "<TMPL_VAR netzwerkadressen_IPv6>";

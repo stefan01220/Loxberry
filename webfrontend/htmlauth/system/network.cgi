@@ -74,7 +74,6 @@ our @lines;
 our $do;
 our $message;
 our $nexturl;
-my @errors;
 my $is_wireless;
 my %netcfg;
 
@@ -519,18 +518,20 @@ sub parse_interfaces_file {
 sub checkIPv4
 {
 	my %p = @_;
+	my @errors;
 
 	# Check ip's
-	if (!is_ipv4($p{ip})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDIP1'}"; }
+	if (!is_ipv4($p{ip})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDIP'}"; }
 	if (!is_ipv4($p{mask})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNETMASK'}"; }
 	if (!is_ipv4($p{gateway})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDGATEWAYIP1'}"; }
 	if (!is_ipv4($p{dns})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1'}"; }
 
-	# Check subnet
-	my $network = NetAddr::IP->new($p{ip}, $p{mask})->network();
-	if (!Data::Validate::IP::is_innet_ipv4($p{gateway}, $network)) {  push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDGATEWAYIP2'}"; }
+	# Check subnet (new() returns undef if the address or the mask is invalid)
+	my $netaddr = @errors ? undef : NetAddr::IP->new($p{ip}, $p{mask});
+	if (!@errors and !$netaddr) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNETMASK'}"; }
+	if ($netaddr and !Data::Validate::IP::is_innet_ipv4($p{gateway}, $netaddr->network())) {  push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDGATEWAYIP2'}"; }
 
-	$error .= join "<br>\n", @errors;
+	$error .= join("<br>\n", @errors) . "<br>\n" if (@errors);
 
 }
 
@@ -540,16 +541,17 @@ sub checkIPv4
 sub checkIPv6
 {
 	my %p = @_;
+	my @errors;
 
 	print STDERR "checkIPv6: IP $p{ip} / MASK $p{mask} / GW $p{gateway} / DNS $p{dns}\n";
 
 	# Check ip's
-	if (!is_ipv6($p{ip})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDIP_IPv6'}"; }
+	if (!is_ipv6($p{ip})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDIPv6'}"; }
 	if (! defined $p{mask} or $p{mask} < 0 or $p{mask} > 128) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDPREFIXLENGTH_IPv6'}"; }
 	# if (!is_ipv6($p{gateway})) { push @errors, "$SL{'NETWORK.ERR_NOVALIDGATEWAYIP1_IPv6'}"; }
 	if (!is_ipv6($p{dns})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1_IPv6'}"; }
 
-	$error .= join "<br>\n", @errors;
+	$error .= join("<br>\n", @errors) . "<br>\n" if (@errors);
 
 }
 
@@ -571,7 +573,12 @@ sub checkWifi
 		print STDERR $error;
 	}
 
-	if ( $netzwerkschluessel ne "" && length($netzwerkschluessel) <= 63 && length($netzwerkschluessel) >= 8 )
+	# 8-63 characters, or the 64 hex digits of the calculated key (PSK)
+	if ( $netzwerkschluessel =~ /^[0-9a-fA-F]{64}$/ )
+	{
+		#print STDERR "WPA PSK OK\n";
+	}
+	elsif ( $netzwerkschluessel ne "" && length($netzwerkschluessel) <= 63 && length($netzwerkschluessel) >= 8 )
 	{
 		#print STDERR "WPA KEY OK\n";
 	}
@@ -604,6 +611,8 @@ sub get_interfaces
 			($if{id}, $if{name}, $if{fulloptions}) = split /:/, $linkline;
 			$if{id} = trim($if{id});
 			$if{name} = trim($if{name});
+			# VLANs and containers: "eth0@if5" - the name is only the part before the @
+			$if{name} =~ s/\@.*//;
 			$if{fulloptions} = trim($if{fulloptions});
 
 			# Collect information from line
