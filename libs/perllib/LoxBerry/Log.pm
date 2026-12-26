@@ -12,7 +12,7 @@ use LoxBerry::System;
 
 ################################################################
 package LoxBerry::Log;
-our $VERSION = "3.0.0.5";
+our $VERSION = "4.0.1.8";
 our $DEBUG;
 
 # This object is the object the exported LOG* functions use
@@ -1871,6 +1871,7 @@ sub get_notifications_html
 		return;
 	}
 	
+	require HTML::Template;
 	our $maintemplate = HTML::Template->new(
 		filename => "$LoxBerry::System::lbstemplatedir/get_notification_html.html",
 		global_vars => 1,
@@ -1902,7 +1903,7 @@ sub get_notifications_html
 			next;
 		}
 		# Don't show errors when infos are requested
-		if ( $not->{SEVERITY} == 6 && ! $p{error} ) {
+		if ( $not->{SEVERITY} == 6 && ! $p{info} ) {
 			print STDERR "Skipping notification - is info but error requested\n" if ($DEBUG);
 			next;
 		}
@@ -1967,10 +1968,8 @@ sub get_notifications_html
 		push (@notify_html, \%notification);
 	}
 	
-	# return if (! $all_notifys);
-	
-	require HTML::Template;
-	
+	# Nothing of the requested type
+	return if ( $p{package} and !@notify_html );
 	
 	$maintemplate->param( 'NOTIFICATIONS' => \@notify_html);
 	$maintemplate->param( 'RAND' => int(rand(30000)) );
