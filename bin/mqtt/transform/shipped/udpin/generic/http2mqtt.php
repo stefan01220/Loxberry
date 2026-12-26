@@ -21,50 +21,43 @@
 	$curlOptArr = array();
 	$curlHeaderArr = array();
 	
-	$paramArr = explode( ' ', $data );
+	// Syntax: URL [option:value ...] [POST/PUT data]
+	list( $url, $postData ) = array_pad( explode( ' ', $data, 2 ), 2, '' );
 	
+	$querytype = "GET";
+	$start = 0;
+	$length = 2500;
+	$timeout = 5;
 	
-	$paramsFinal = false;
-	$postData = array();
-	
-	foreach( $paramArr as $key => $value ) {
-		$transParamArr = explode( ":", $value, 2);
-		$transParam = strtolower($transParamArr[0]);
-		$transVal = $transParamArr[1];
-		if( empty( $transParam ) || empty( $transVal ) ) {
+	// Read the options after the URL. Everything behind the last option is the data to send.
+	while( preg_match( '/^\s*(content-type|start|length|method|timeout):(\S*)(\s+|$)/i', $postData, $option ) ) {
+		$postData = substr( $postData, strlen( $option[0] ) );
+		$transVal = $option[2];
+		if( $transVal === '' ) {
 			continue;
 		}
 		
-		switch ( $transParam ) {
+		switch ( strtolower( $option[1] ) ) {
 			case "content-type": 
 				$curlHeaderArr[] = "Content-Type: $transVal"; 
 				break;
 			case "start":
-				$start = $transVal;
+				$start = (int)$transVal;
 				break;
 			case "length":
-				$length = $transVal;
+				$length = (int)$transVal;
 				break;
 			case "method": // Query method GET, POST, PUT
 				$querytype = $transVal;
 				break;
 			case "timeout":
-				$timeout = $transVal;
+				$timeout = (int)$transVal > 0 ? (int)$transVal : $timeout;
 				break;
-			default:
-				$paramsFinal = true;
-		}
-		if( $paramsFinal == true ) {
-			$postData[] = $value;
 		}
 	}
-	
-	$querytype = !empty( $querytype ) ? $querytype : "GET";
-	$start = !empty( $start ) ? $start : 0;
-	$length = !empty( $length ) ? $length : 2500;
-	$timeout = !empty( $timeout ) ? $timeout : 5;
+	$postData = trim( $postData );
 
-	$curlOptArr[CURLOPT_URL] = $paramArr[0];
+	$curlOptArr[CURLOPT_URL] = $url;
 	$curlOptArr[CURLOPT_TIMEOUT] = $timeout;
 	$curlOptArr[CURLOPT_RETURNTRANSFER] = 1;
 	$curlOptArr[CURLOPT_HTTPAUTH] = CURLAUTH_ANY;
@@ -77,11 +70,10 @@
 	
 	if( strtolower($querytype) == "post" ) {
 		$curlOptArr[CURLOPT_POST] = true;
-		$curlOptArr[CURLOPT_POSTFIELDS] = implode( ' ', $postData );
+		$curlOptArr[CURLOPT_POSTFIELDS] = $postData;
 	} elseif ( strtolower($querytype) == "put" ) {
 		$curlOptArr[CURLOPT_CUSTOMREQUEST] = 'PUT';
-		$curlHeaderArr[] = "Content-Length: " . strlen( implode( ' ', $postData ) ); 
-		$curlOptArr[CURLOPT_POSTFIELDS] = implode( ' ', $postData );
+		$curlOptArr[CURLOPT_POSTFIELDS] = $postData;
 	}
 
 	$ch = curl_init();
@@ -91,10 +83,11 @@
 	$status_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);   //get status code
 	unset($ch);
 	
+	$result = (string)$result;	// false if the request failed
 	$jsonstr = isJson($result);
-	$result = !empty($jsonstr) ? $jsonstr : substr( $result, $start, $length );
+	$result = !empty($jsonstr) ? $jsonstr : (string)substr( $result, $start, $length );	// PHP 7: false if start is behind the end
 	
-	if( empty ($result) ) {
+	if( $result === '' ) {
 		unset($dataset[$topic]);
 	}
 	else {
@@ -102,21 +95,21 @@
 	}
 	
 	$dataset["$topic/_httpstatus"] = $status_code;
-	// Output data as json
-	echo json_encode( $dataset, JSON_UNESCAPED_UNICODE );
+	// Output data as json. The page may not be UTF-8, or may be cut within a character.
+	echo json_encode( $dataset, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 	
 	// Thank you and good bye
 	exit;
 
 function isJson($string) {
 	$string = trim($string);
-	if($string[0] !== '[' && $string[0] !== '{') { 
+	if( !preg_match( '/^[\[{]/', $string ) ) { 
         $string = substr($string, strpos($string, '('));
 		$string = trim($string);
 		$string = trim($string, ';');
 		$string = trim($string,'()');
     }
-	if($string[0] !== '[' && $string[0] !== '{') { 
+	if( !preg_match( '/^[\[{]/', $string ) ) { 
 		return false;
 	}
 	$jsonobj = json_decode($string);
