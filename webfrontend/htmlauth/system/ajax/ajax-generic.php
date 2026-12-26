@@ -131,6 +131,17 @@ if( file_exists( $configfile ) ) {
 	$config_content = file_get_contents( $configfile );
 	$config = json_decode( $config_content, true );
 	$configObj = json_decode( $config_content, false, 512, JSON_INVALID_UTF8_IGNORE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+	if( !is_array($config) ) {
+		// Do not overwrite a damaged file, except if the full content is replaced
+		if( $action == 'write' and trim($config_content) != '' and ( $section or !$replace ) ) {
+			$errorstr = "$configfile is no valid json. Nothing was saved.";
+			LOGCRIT($errorstr);
+			http_response_code(500);
+			echo json_encode($errorstr, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+			exit(1);
+		}
+		$config = array();
+	}
 }
 else {
 	LOGINF("File $configfile does not exist, fallback to empty config");
@@ -145,10 +156,11 @@ if( $action == 'write' ) {
 	
 	// Section given
 	if( $section ) {
-		$datajsonObj->$section = $datajsonObj;
+		$datajsonObj = (object) array( $section => $datajsonObj );
 		if( $replace != true ) {
-			// Merge
-			$newconfig = array_replace_recursive($config["$section"], $datajson);
+			// Merge, the section may not exist yet
+			$oldsection = $config["$section"] ?? null;
+			$newconfig = array_replace_recursive(is_array($oldsection) ? $oldsection : array(), $datajson);
 			if( $newconfig == null ) {
 				LOGINF("Existing config was empty. Sent config gets new config.");
 				$config["$section"] = $datajson;
