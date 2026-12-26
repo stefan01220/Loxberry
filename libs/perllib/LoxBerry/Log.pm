@@ -186,7 +186,8 @@ sub new
 	} elsif($self->{append} && !$self->{nofile}) {
 		$self->{dbh} = log_db_init_database();
 		# An existing file may contain output written before its first LOGSTART.
-		$self->{dbkey} = log_db_query_id($self->{dbh}, $self, 1);
+		# A given dbkey is already the right session.
+		$self->{dbkey} = log_db_query_id($self->{dbh}, $self, 1) if (!$params{dbkey});
 		# print STDERR "Appending to file $self->{filename} with key $self->{dbkey}\n";
 	}
 	
@@ -311,7 +312,7 @@ sub logtitle
 		if (!$self->{nofile} and $self->{dbkey} and $self->{dbh}) {
 			eval {
 				my $dbh = $self->{dbh};
-				$dbh->do("UPDATE logs_attr SET value = '$self->{LOGSTARTMESSAGE}' WHERE keyref = $self->{dbkey} AND attrib = 'LOGSTARTMESSAGE';");
+				$dbh->do("INSERT OR REPLACE INTO logs_attr (keyref, attrib, value) VALUES (?, 'LOGSTARTMESSAGE', ?);", undef, $self->{dbkey}, $title);
 			};
 		}
 	}
@@ -776,8 +777,8 @@ sub log_db_query_id
 	}
 	
 	# Search filename
-	my $qu = "SELECT LOGKEY FROM logs WHERE FILENAME LIKE '$p{filename}' ORDER BY LOGSTART DESC LIMIT 1;"; 
-	my ($logid) = $dbh->selectrow_array($qu) or
+	my $qu = "SELECT LOGKEY FROM logs WHERE FILENAME = ? ORDER BY LOGSTART DESC LIMIT 1;"; 
+	my ($logid) = $dbh->selectrow_array($qu, undef, $p{filename}) or
 		do {
 				Carp::carp "log_db_query_id: No database entry found for given filename $p{filename}. File will be created.\n"
 					if !$missing_ok || $dbh->err;
@@ -984,8 +985,8 @@ sub log_db_get_session_by_filename
 	require DBI;
 	
 	# Get log object
-	my $qu = "SELECT PACKAGE, NAME, FILENAME, LOGSTART, LOGEND, LOGKEY FROM logs WHERE FILENAME = '$filename' ORDER BY LOGSTART DESC LIMIT 1;";
-	my $logshr = $dbh->selectall_arrayref($qu, { Slice => {} });
+	my $qu = "SELECT PACKAGE, NAME, FILENAME, LOGSTART, LOGEND, LOGKEY FROM logs WHERE FILENAME = ? ORDER BY LOGSTART DESC LIMIT 1;";
+	my $logshr = $dbh->selectall_arrayref($qu, { Slice => {} }, $filename);
 	if (!@$logshr) {
 		print STDERR "log_db_get_session_by_filename: FILENAME has no dbkey. New key is created.\n" if ($DEBUG);
 		$self->{dbkey} = log_db_logstart($self->{dbh}, $self);

@@ -370,7 +370,7 @@ class LBLog(object):
         if not self.filename or self._dbh is None:
             return None
         row = self._dbh.execute(
-            "SELECT LOGKEY FROM logs WHERE FILENAME LIKE ? ORDER BY LOGSTART DESC LIMIT 1;",
+            "SELECT LOGKEY FROM logs WHERE FILENAME = ? ORDER BY LOGSTART DESC LIMIT 1;",
             (self.filename,)).fetchone()
         return row[0] if row else None
 
