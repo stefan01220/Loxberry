@@ -44,7 +44,9 @@ class intLog
 		}
 
 		if(!isset($this->params["loglevel"]) && isset($this->params["package"])) {
-			$this->params["loglevel"] = LBSystem::pluginloglevel($this->params["package"]);
+			# pluginloglevel() returns 0 (off) for a package that is no plugin, e.g. "core"
+			$plugin = LBSystem::plugindata($this->params["package"]);
+			$this->params["loglevel"] = isset($plugin["PLUGINDB_LOGLEVEL"]) ? $plugin["PLUGINDB_LOGLEVEL"] : null;
 		} else {
 			$this->params["loglevel_is_static"] = 1;
 		}
@@ -1154,7 +1156,7 @@ function create_temp_logobject()
 {
 		global $stdLog;
 		global $lbpplugindir;
-		if (! defined($lbpplugindir)) {
+		if (empty($lbpplugindir)) {
 			$package = basename(__FILE__, '.php'); 
 		} else {
 			$package = $lbpplugindir;
@@ -1166,4 +1168,6 @@ function create_temp_logobject()
 			"nofile" => 1,
 			"addtime" => 1,
 		] );
+		// Plugins without log levels have -1, like Perl show everything then
+		if ($stdLog->loglevel < 0) { $stdLog->loglevel(7); }
 }
