@@ -584,8 +584,16 @@ sub check_readonlyrootfs
 
 	# Perform check
 	eval {
-		system ("mount | grep -q -i -e 'on / type ext4 (rw'");
-		if (!$?) {
+		# Any filesystem is fine (ext4, btrfs, f2fs, zfs or overlay in containers).
+		# If something is mounted over /, the last entry is the active one.
+		my $rootoptions = '';
+		open(my $fh, '<', '/proc/mounts') or die "Could not read /proc/mounts: $!\n";
+		while (my $line = <$fh>) {
+			my (undef, $mountpoint, undef, $options) = split(' ', $line);
+			$rootoptions = $options if ($mountpoint eq '/');
+		}
+		close($fh);
+		if (grep { $_ eq 'rw' } split(/,/, $rootoptions)) {
 			$result{'status'} = '5';
 			$result{'result'} = 'RootFS is mounted ReadWrite. This is fine.';
 		} else {
@@ -945,8 +953,10 @@ sub check_lbversion
 				if ($release_version < $currversion) {
 					next;
 				}
-				# Releaseversion is newer than current
-				$newrelease = $release_version;
+				# Releaseversion is newer than current. Keep the newest one.
+				if (!defined $newrelease or $release_version > $newrelease) {
+					$newrelease = $release_version;
+				}
 			}
 		}
 		
