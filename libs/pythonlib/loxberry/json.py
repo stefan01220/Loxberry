@@ -19,6 +19,13 @@ Usage:
         cfg = jsonobj.open(filename=..., writeonclose=True)
         cfg["x"] = 1
 
+With lockexclusive=True the file stays locked from open() until close(), the
+end of the with block or the end of the object. Use it for changes that must
+not be lost when another process changes the same file at the same time.
+
+locktimeout is the number of seconds open() and write() wait for the lock.
+Without it open() waits until the lock is free, write() up to 30 seconds.
+
 Note: inside the loxberry package "import json" resolves to the Python standard
 library (absolute imports), so this module name does not shadow it.
 """
@@ -31,7 +38,7 @@ import os
 import sys
 import time
 
-__version__ = "2.2.1.4"
+__version__ = "2.2.1.5"
 
 try:
     import fcntl  # POSIX file locking
@@ -56,6 +63,7 @@ class LoxBerryJSON(object):
         self._jsonobj = None
         self._baseline = None
         self._createfile = False
+        self._lockfh = None     # keeps the lock with lockexclusive
 
     # ------------------------------------------------------------------
     def parse(self, jsonstring):
@@ -74,26 +82,59 @@ class LoxBerryJSON(object):
         self.lockexclusive = lockexclusive
         self.locktimeout = locktimeout
 
-        content = ""
-        if not os.path.exists(filename):
+        self.close()
+        self._jsonobj = None    # never write the previous file's content
+        if not os.path.exists(filename) and (readonly or not lockexclusive):
             self._createfile = True
             self._jsonobj = {}
         else:
             try:
-                with open(filename, "r", encoding="utf-8") as fh:
-                    if _HAVE_FCNTL and not readonly:
-                        try:
-                            fcntl.flock(fh, fcntl.LOCK_SH)
-                        except OSError:
-                            pass
-                    content = fh.read()
+                fh = self._open_locked()
             except OSError:
                 return None
-            self._jsonobj = self.parse(content)
+            if fh is None:
+                return None
+            try:
+                content = fh.read()
+                self._createfile = not content
+                self.parse(content)
+            except Exception:
+                fh.close()
+                raise
+            if lockexclusive:
+                self._lockfh = fh
+            else:
+                fh.close()
 
         # Baseline for the "only write if changed" comparison
         self._baseline = _encode(self._jsonobj)
         return self._jsonobj
+
+    def _open_locked(self):
+        """Open the file for reading and lock it. None if there is no lock."""
+        if self.lockexclusive and not self.readonly:
+            try:
+                fd = os.open(self.filename, os.O_RDWR | os.O_CREAT, 0o666)
+                fh = os.fdopen(fd, "r+", encoding="utf-8")
+            except PermissionError:
+                fh = open(self.filename, "r", encoding="utf-8")
+        else:
+            fh = open(self.filename, "r", encoding="utf-8")
+        if _HAVE_FCNTL and (self.lockexclusive or not self.readonly):
+            mode = fcntl.LOCK_EX if self.lockexclusive else fcntl.LOCK_SH
+            if not self._lock(fh, mode, self.locktimeout, "open"):
+                fh.close()
+                return None
+        return fh
+
+    def close(self):
+        """Release the lock of lockexclusive. Does not write."""
+        fh, self._lockfh = self._lockfh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass    # disk full: write() has already returned None
 
     def write(self):
         if self.readonly:
@@ -102,9 +143,19 @@ class LoxBerryJSON(object):
             return None
 
         new_content = _encode(self._jsonobj)
-        if new_content == self._baseline and os.path.exists(self.filename):
+        created = self._createfile and self._lockfh is not None
+        if new_content == self._baseline and not created \
+                and os.path.exists(self.filename):
             # Nothing changed - do not touch the file (spare the SD card)
             return None
+
+        if self._lockfh is not None:
+            # The file is already open and locked. Keep the lock.
+            try:
+                self._write_content(self._lockfh, new_content)
+            except OSError:
+                return None
+            return self._written(new_content)
 
         # Open read-write without truncating (O_RDWR|O_CREAT), NOT mode "w":
         # "w" empties the file the moment it is opened - before the lock is
@@ -126,14 +177,22 @@ class LoxBerryJSON(object):
             with fh:
                 if not self._lock_exclusive(fh):
                     return None
-                fh.seek(0)
-                fh.write(new_content)
-                fh.truncate()
+                self._write_content(fh, new_content)
         except OSError:
             return None
+        return self._written(new_content)
 
+    @staticmethod
+    def _write_content(fh, content):
+        fh.seek(0)
+        fh.write(content)
+        fh.truncate()
+        fh.flush()
+
+    def _written(self, content):
         self._chown_loxberry()
-        self._baseline = new_content
+        self._baseline = content
+        self._createfile = False
         return 1
 
     # ------------------------------------------------------------------
@@ -226,20 +285,29 @@ class LoxBerryJSON(object):
 
     # ------------------------------------------------------------------
     def _lock_exclusive(self, fh):
-        """Take LOCK_EX with a timeout, mirroring LoxBerry::JSON->write().
-
-        Retries non-blocking every 50ms until self.locktimeout (default 30s)
-        expires, instead of blocking forever on a stuck lock holder. Returns
-        True if the lock is held (or if the filesystem cannot lock at all -
-        writing unlocked is what this library did before).
-        """
+        """Take LOCK_EX with a timeout, mirroring LoxBerry::JSON->write():
+        30s by default, instead of blocking forever on a stuck lock holder."""
         if not _HAVE_FCNTL:
             return True
         timeout = self.locktimeout if self.locktimeout is not None else 30
+        return self._lock(fh, fcntl.LOCK_EX, timeout, "write")
+
+    def _lock(self, fh, mode, timeout, caller):
+        """Lock fh, retrying every 50ms until the timeout (None = wait) expires.
+
+        Returns True if the lock is held (or if the filesystem cannot lock at
+        all - working unlocked is what this library did before).
+        """
+        if timeout is None:
+            try:
+                fcntl.flock(fh, mode)
+            except OSError:
+                pass
+            return True
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, mode | fcntl.LOCK_NB)
                 return True
             except OSError as e:
                 if e.errno not in (errno.EACCES, errno.EAGAIN):
@@ -247,8 +315,8 @@ class LoxBerryJSON(object):
                     return True
             if time.monotonic() >= deadline:
                 sys.stderr.write(
-                    "LoxBerryJSON.write: ERROR Could not get exclusive lock "
-                    "after %s seconds: %s\n" % (timeout, self.filename)
+                    "LoxBerryJSON.%s: ERROR Could not get lock "
+                    "after %s seconds: %s\n" % (caller, timeout, self.filename)
                 )
                 return False
             time.sleep(0.05)
@@ -269,11 +337,13 @@ class LoxBerryJSON(object):
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self.writeonclose:
             self.write()
+        self.close()
         return False
 
     def __del__(self):
         try:
             if self.writeonclose:
                 self.write()
+            self.close()
         except Exception:
             pass

@@ -54,6 +54,10 @@ jobs:
         if: github.event_name != 'pull_request'
         run: bash .github/ci/syntax-check.sh
 
+      - name: Python JSON lock tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_json_lock.py
+
       - name: Perl tests (libs/perllib/t)
         if: ${{ !cancelled() }}
         run: prove -I libs/perllib libs/perllib/t
