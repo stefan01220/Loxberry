@@ -75,7 +75,7 @@ run(4);
 is( slurp("$home/log/system/clouddns_cache.bkp"), '{"cache":1}', 'the CloudDNS cache is saved' );
 
 # Perl scripts die with a damaged cache, a reboot must not bring it back
-my %damaged = ( truncated => '{"504F":{"IPAddress":"192', 'NUL bytes' => "\0" x 40, 'no object' => '[]', empty => '' );
+my %damaged = ( truncated => '{"504F":{"IPAddress":"192', 'NUL bytes' => "\0" x 40, 'NUL bytes at the end' => '{"cache":1}' . "\0" x 40, 'no object' => '[]', empty => '' );
 foreach my $kind ( sort keys %damaged ) {
 	spew( "$home/log/system/clouddns_cache.bkp", '{"cache":1}' );
 	spew( "$home/log/system_tmpfs/clouddns_cache.json", $damaged{$kind} );

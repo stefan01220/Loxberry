@@ -242,9 +242,10 @@ stop)
 		# Only a valid file: Perl scripts die with a damaged cache, and without a
 		# backup the next boot starts with an empty one
 		CACHEBKP="$LBHOMEDIR/log/system/clouddns_cache.bkp"
-		# (compare the output: jq 1.6 reports success for an empty file)
-		if CACHETYPE=$(jq -r type "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" 2>/dev/null) \
-			&& [ "$CACHETYPE" = "object" ] && cp -f "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" "$CACHEBKP.new"; then
+		# (checked with Perl: jq 1.6 accepts an empty file and NUL bytes at the end)
+		if perl -MJSON -e 'local $/; my $json = eval { from_json(<STDIN>) }; exit( ref($json) eq "HASH" ? 0 : 1 )' \
+			< "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" > /dev/null 2>&1 \
+			&& cp -f "$LBHOMEDIR/log/system_tmpfs/clouddns_cache.json" "$CACHEBKP.new"; then
 			echo "Backup CloudDNS cache to SD..."
 			mv -f "$CACHEBKP.new" "$CACHEBKP"
 		else
