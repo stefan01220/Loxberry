@@ -137,15 +137,13 @@ function form() {
 	}
 	
 	/* UART /Serial console */ 
-	$output = exec('grep -E "console=(serial0|ttyAMA0|ttyS0)" /boot/cmdline.txt'); 
-	if ($output) {
+	if (console_enabled()) {
 		$checkedconsole = "checked=\"checked\"";
 	} else {
 		$checkedconsole = "";
 	}
 
-	$output = exec('grep -E "^enable_uart=1" /boot/config.txt'); 
-	if ($output) {
+	if (uart_enabled()) {
 		$checkedserial = "checked=\"checked\"";
 	} else {
 		$checkedserial = "";
@@ -185,6 +183,7 @@ function form() {
 	<form method="post" data-ajax="false" name="main_form" id="main_form" style="max-width:80%;margin:0 auto" action="/admin/system/services.php?load=3">
 	<input type="hidden" name="saveformdata" value="1">
 	<input type="hidden" name="ssdpd" value="1">
+	<input type="hidden" name="ftp" value="1">
 	<input type="hidden" name="serial" value="1">
 	<input type="hidden" name="console" value="1">
 	<div class="lb-section-title"><?=$SL['SERVICES.HEADING_SSDP'];?></div>
@@ -215,7 +214,7 @@ function form() {
 
 	<?php
 	$output = exec(LBHOMEDIR."/bin/showpitype");
-	if ($output === "unknnown"): ?>
+	if ($output === "nopi" || $output === "unknown"): ?>
 	<div style="background:#FF8080;color:black;text-shadow:none;max-width:80%;margin:0 auto;border:1px solid black;padding:5px;margin-bottom:8px">
 		<?=$SL['SERVICES.HINT_NOPI'];?>
 	</div>
@@ -380,7 +379,10 @@ function save()
 	} else {
 		$ftpactive = false;
 	}
-	if( !empty($_POST['ftpenabled']) and $_POST['ftpenabled'] == "enabled" ) {
+	if( !isset($_POST['ftp']) ) {
+		// The FTP switch is not on the submitted page (web server)
+		$ftp_switch = $ftpactive;
+	} else if( !empty($_POST['ftpenabled']) and $_POST['ftpenabled'] == "enabled" ) {
 		$ftp_switch = true;
 	} else {
 		$ftp_switch = false;
@@ -406,42 +408,25 @@ function save()
 
 	/* Serial */
 
-	$output = exec('grep -E "^enable_uart=1" /boot/config.txt');
-	$serialstatus = $output ? "1" : "";
-
-	$output = exec('grep -E "console=(serial0|ttyAMA0|ttyS0)" /boot/cmdline.txt');
-	$consolestatus = $output ? "1" : "";
+	$serialstatus = uart_enabled();
+	$consolestatus = console_enabled();
 
 	$serialenabled_req = (isset($_POST['serialenabled']) && $_POST['serialenabled'] === "enabled");
 	$consoleenabled_req = (isset($_POST['consoleenabled']) && $_POST['consoleenabled'] === "enabled");
 
 	// uart must be enabled if either serial interface OR serial console is requested
-	if (isset($_POST['serial'])) {
-		if ($serialenabled_req || $consoleenabled_req) {
-			if (!$serialstatus) {
-				reboot_required($SL['SERVICES.HINT_REBOOT']);
-			}
-			exec("sudo ".LBHOMEDIR."/sbin/setserial en_uart");
-		} else {
-			if ($serialstatus) {
-				reboot_required($SL['SERVICES.HINT_REBOOT']);
-			}
-			exec("sudo ".LBHOMEDIR."/sbin/setserial dis_uart");
-		}
+	// The boot files are only written if something has changed. The console can be
+	// set without enable_uart, saving the page must not switch it on then.
+	$serial_changed = $serialenabled_req != $serialstatus || $consoleenabled_req != $consolestatus;
+	$uart_req = $serialenabled_req || $consoleenabled_req;
+	if (isset($_POST['serial']) && $serial_changed && $uart_req != $serialstatus) {
+		reboot_required($SL['SERVICES.HINT_REBOOT']);
+		exec("sudo ".LBHOMEDIR."/sbin/setserial ".($uart_req ? "en_uart" : "dis_uart"));
 	}
 
-	if (isset($_POST['console'])) {
-		if ($consoleenabled_req) {
-			if (!$consolestatus) {
-				reboot_required($SL['SERVICES.HINT_REBOOT']);
-			}
-			exec("sudo ".LBHOMEDIR."/sbin/setserial en_console");
-		} else {
-			if ($consolestatus) {
-				reboot_required($SL['SERVICES.HINT_REBOOT']);
-			}
-			exec("sudo ".LBHOMEDIR."/sbin/setserial dis_console");
-		}
+	if (isset($_POST['console']) && $consoleenabled_req != $consolestatus) {
+		reboot_required($SL['SERVICES.HINT_REBOOT']);
+		exec("sudo ".LBHOMEDIR."/sbin/setserial ".($consoleenabled_req ? "en_console" : "dis_console"));
 	}
 
 	/* Apache */
@@ -462,7 +447,7 @@ function save()
 		$returnurl="/admin/system/services.php?load=1";
 	}
 	LBWeb::lbheader($template_title, $helplink, $helptemplate);
-	if ( isset($ssdpoff) && $ssdpoff != is_disabled( $cfg->Ssdp->Disabled ) ) {
+	if ( isset($ssdpoff) && $ssdpoff != (bool)is_enabled( $cfg->Ssdp->Disabled ) ) {
 		$ssdpstate_changed = 1;
 	}
 
@@ -758,6 +743,26 @@ function webserver_finalize_page()
 	<?php
 	LBWeb::lbfooter();
 	exit;
+}
+
+#####################################################
+# Serial interface: state in the boot files
+# The boot partition is mounted to /boot/firmware since Debian 12, upgraded
+# systems still use /boot (see sbin/setserial)
+#####################################################
+function boot_file($name)
+{
+	return is_file("/boot/firmware/config.txt") ? "/boot/firmware/$name" : "/boot/$name";
+}
+
+function uart_enabled()
+{
+	return (bool)preg_match('/^enable_uart=1/m', (string)@file_get_contents(boot_file("config.txt")));
+}
+
+function console_enabled()
+{
+	return (bool)preg_match('/console=(serial0|ttyAMA0|ttyS0)/', (string)@file_get_contents(boot_file("cmdline.txt")));
 }
 
 #####################################################
