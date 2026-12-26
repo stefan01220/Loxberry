@@ -251,7 +251,11 @@ sub save
 	# Delete values if email is disabled
 	if (! $mcfg->{SMTP}->{ACTIVATE_MAIL}) {
 		system( "sudo $lbhomedir/sbin/setmail disable > /dev/null 2>&1" );
-		unlink ("$lbhomedir/system/msmtp/msmtprc") or die();
+		# The file does not exist if email was already disabled
+		my $msmtprcfile = "$lbhomedir/system/msmtp/msmtprc";
+		if (-e $msmtprcfile) {
+			unlink ($msmtprcfile) or die("Cannot delete $msmtprcfile: $!\n");
+		}
 		$R::smtpserver = "";
 		$R::smtpport = "";
 		$R::email = "";
