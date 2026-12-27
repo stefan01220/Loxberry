@@ -81,6 +81,7 @@ $R::activate_mail if 0;
 $R::secpin if 0;
 $R::smtpport if 0;
 $R::email_from if 0;
+$R::smtpdomain if 0;
 %LoxBerry::Web::htmltemplate_options if 0;
 
 $action = $R::action if $R::action;
@@ -244,6 +245,7 @@ sub save
 			die("SMTP User missing\n") if (!$R::smtpuser);
 			die("SMTP Password missing\n") if (!$R::smtppass);
 		}
+		die("EHLO host name is invalid\n") if (!defined ehlo_domain());
 	}
 	
 	$mailobj->write();
@@ -330,6 +332,17 @@ sub checksecpin
 
 }
 
+# Returns the host name for EHLO, an empty string if the field is empty, undef if it is invalid
+sub ehlo_domain
+{
+	my $domain = defined $R::smtpdomain ? $R::smtpdomain : "";
+	$domain =~ s/^\s+|\s+$//g;
+	return "" if ($domain eq "");
+	my $label = qr/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/;
+	return undef if (length($domain) > 253 or $domain !~ /\A$label(?:\.$label)*\z/);
+	return $domain;
+}
+
 sub createtmpconfig
 {
 	
@@ -342,6 +355,9 @@ sub createtmpconfig
 	print F "from $R::email_from\n";
 	print F "host $R::smtpserver\n";
 	print F "port $R::smtpport\n";
+	# Without this line msmtp introduces itself with "EHLO localhost"
+	my $domain = ehlo_domain();
+	print F "domain $domain\n" if ($domain ne "");
 
 	if ($R::smtpauth) {
 		print F "auth on\n";
@@ -478,6 +494,12 @@ sub testmail_button
 {
 
 	%SL = LoxBerry::System::readlanguage();
+
+	if (!defined ehlo_domain()) {
+		print "Content-type: text/html; charset=utf-8\n\n";
+		print "<p>$SL{'MAILSERVER.MSG_VAL_INVALID_EHLO'}</p>";
+		exit;
+	}
 
 	createtmpconfig();
 	installtmpconfig();

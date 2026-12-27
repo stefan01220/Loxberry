@@ -140,6 +140,19 @@
 	</DIV>
 </DIV>
 
+<DIV	class="lb-form-row mailsettings">
+	<DIV	class="lb-form-label">
+		<LABEL	class=	"control-label"
+			for="smtpdomain"><TMPL_VAR MAILSERVER.LABEL_EHLO></LABEL>
+	</DIV>
+	<DIV	class="lb-form-field">
+		<input id="smtpdomain" name="smtpdomain" type="text" class="lb-input" value="" placeholder="localhost" data-validation-rule="^\s*([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)?\s*$" data-validation-error-msg="<TMPL_VAR MAILSERVER.MSG_VAL_INVALID_EHLO>">
+	</DIV>
+	<DIV	class="lb-form-help hint">
+		<TMPL_VAR MAILSERVER.HINT_EHLO>
+	</DIV>
+</DIV>
+
 <!-- Button area -->
 
 <div class="lb-actions">
@@ -244,7 +257,8 @@ $(function() {
 	validate_enable('#email');
 	validate_enable('#smtpserver');
 	validate_enable('#smtpport');
-	validate_chk_object(['#email_from','#email','#smtpserver','#smtpport']);
+	validate_enable('#smtpdomain');
+	validate_chk_object(['#email_from','#email','#smtpserver','#smtpport','#smtpdomain']);
 	
 	// Show password
 	  $('#showpass').click(function() {
@@ -326,6 +340,7 @@ $('#btntestsmtp').click( function(e) {
 				 smtpuser: $("#smtpuser").val(),
 				 smtppass: $("#smtppass").val(),
 				 smtpport: $("#smtpport").val(),
+				 smtpdomain: $("#smtpdomain").val(),
 				 lang: lang
 				};
 	data = jQuery.param( vals );
@@ -405,6 +420,7 @@ function fillForm ( data )
 		if(data.SMTP.EMAIL) $("#email").val(data.SMTP.EMAIL);
 		if(data.SMTP.HOST) $("#smtpserver").val(data.SMTP.HOST);
 		if(data.SMTP.PORT) $("#smtpport").val(data.SMTP.PORT);
+		if(data.SMTP.DOMAIN) $("#smtpdomain").val(data.SMTP.DOMAIN);
 		if(data.SMTP.USER) $("#smtpuser").val(data.SMTP.USER);
 		if(data.SMTP.PASSWORD) $("#smtppass").val(data.SMTP.PASSWORD);
 		
@@ -445,6 +461,7 @@ function saveForm()
 		$("#email").val("");
 		$("#smtpserver").val("");
 		$("#smtpport").val("");
+		$("#smtpdomain").val("");
 	}
 	
 	// Post form
