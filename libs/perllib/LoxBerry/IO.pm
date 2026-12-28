@@ -30,6 +30,8 @@ our $mem_sendall_sec = 3600;
 our $udp_delimiter = "=";
 
 our $mqtt;
+my $mqtt5;             # second connection (MQTT 5), only for messages with an expiry time
+my $mqtt5_unsupported; # the broker refused MQTT 5
 my %mqtt_received;
 
 my %udpsocket;
@@ -674,6 +676,20 @@ sub mqtt_connect
 		return undef;
 	}
 
+	$LoxBerry::IO::mqtt = _mqtt_client($mqttcred);
+	return undef if( !$LoxBerry::IO::mqtt );
+
+	print STDERR "mqtt_connect-> Connected successfully\n" if($DEBUG);
+	return $LoxBerry::IO::mqtt;
+
+}
+
+# Creates the client object for the broker
+sub _mqtt_client
+{
+	my ($mqttcred) = @_;
+	my $client;
+
 	my $connect_address = $mqttcred->{tls} ? $mqttcred->{tls_brokeraddress} : $mqttcred->{brokeraddress};
 	print STDERR "mqtt_connect-> Connecting to $connect_address (TLS: " . ($mqttcred->{tls} ? "yes" : "no") . ")\n" if($DEBUG);
 	eval {
@@ -686,31 +702,70 @@ sub mqtt_connect
 				$sockopts{SSL_ca_file} = $mqttcred->{tls_cafile};
 			}
 			print STDERR "mqtt_connect-> TLS SSL_verify_mode=$sockopts{SSL_verify_mode}\n" if($DEBUG);
-			$LoxBerry::IO::mqtt = Net::MQTT::Simple::SSL->new($connect_address, \%sockopts);
+			$client = Net::MQTT::Simple::SSL->new($connect_address, \%sockopts);
 		} else {
-			$LoxBerry::IO::mqtt = Net::MQTT::Simple->new($connect_address);
+			$client = Net::MQTT::Simple->new($connect_address);
 		}
 		if($mqttcred->{brokeruser} or $mqttcred->{brokerpass}) {
 			my $pass_blurred = $mqttcred->{brokerpass} ne "" ? substr( $mqttcred->{brokerpass}, 0, 1) . "*****" : "(empty)";
 			print STDERR "mqtt_connect-> Login to broker with user $mqttcred->{brokeruser} and pass $pass_blurred\n" if($DEBUG);
-			$LoxBerry::IO::mqtt->login($mqttcred->{brokeruser}, $mqttcred->{brokerpass});
+			$client->login($mqttcred->{brokeruser}, $mqttcred->{brokerpass});
 		}
 	};
 	if( $@ ) {
 		print STDERR "mqtt_connect-> Could not connect to MQTT broker: $@\n";
 		return undef;
 	}
-
-	print STDERR "mqtt_connect-> Connected successfully\n" if($DEBUG);
-	return $LoxBerry::IO::mqtt;
-
+	return $client;
 }
 
+# Opens the MQTT 5 connection. Returns undef if the broker does not support it.
+sub _mqtt5_connect
+{
+	return $mqtt5 if( $mqtt5 or $mqtt5_unsupported );
+
+	require Net::MQTT::Simple;
+	require Time::HiRes;
+	my $mqttcred = LoxBerry::IO::mqtt_connectiondetails();
+	my $client = $mqttcred ? _mqtt_client($mqttcred) : undef;
+	return undef if( !$client );
+
+	# Older brokers refuse the connection, so wait for the answer
+	$client->{mqtt5} = 1;
+	my $endtime = Time::HiRes::time() + 5;
+	eval {
+		while( $client->tick(0.1) and !defined $client->{connack} and Time::HiRes::time() < $endtime ) { }
+	};
+	my $code = $client->{connack};
+	if( defined $code and $code == 0 ) {
+		$mqtt5 = $client;
+		return $mqtt5;
+	}
+	if( defined $code and ( $code == 0x01 or $code == 0x84 ) ) {
+		print STDERR "mqtt_set-> The MQTT broker does not support MQTT 5. Values are sent without an expiry time.\n";
+		$mqtt5_unsupported = 1;
+	}
+	return undef;
+}
+
+# Options (optional): { expiry => 3600 } - the broker deletes the message after this number of seconds
 sub mqtt_set
 {
-	my ($topic, $value, $retain) = @_;
+	my ($topic, $value, $retain, $options) = @_;
+	my $expiry = ref($options) eq 'HASH' ? $options->{expiry} : undef;
 	
 	print STDERR "mqtt_set-> Called\n" if($DEBUG);
+	if( $expiry and ( $expiry !~ /^[1-9][0-9]{0,9}\z/ or $expiry > 4294967295 ) ) {
+		print STDERR "mqtt_set-> Expiry time '$expiry' is not a number of seconds and is ignored\n";
+		$expiry = undef;
+	}
+	# Once it is open, everything goes through the MQTT 5 connection to keep the order
+	if( $mqtt5 or $expiry and _mqtt5_connect() ) {
+		eval { $mqtt5->_publish( $retain ? 1 : 0, $topic, $value, $expiry ); };
+		return $topic if( !$@ );
+		print STDERR "mqtt_set-> Error: Exception on publishing: $@\n";
+		return undef;
+	}
 	if( !$LoxBerry::IO::mqtt ) {
 		print STDERR "mqtt_set-> mqtt not connected - connecting\n" if($DEBUG);
 		LoxBerry::IO::mqtt_connect();
@@ -741,13 +796,13 @@ sub mqtt_set
 
 sub mqtt_retain
 {
-	my ($topic, $value) = @_;
-	return LoxBerry::IO::mqtt_set( $topic, $value, 1 );
+	my ($topic, $value, $options) = @_;
+	return LoxBerry::IO::mqtt_set( $topic, $value, 1, $options );
 }
 sub mqtt_publish
 {
-	my ($topic, $value) = @_;
-	return LoxBerry::IO::mqtt_set( $topic, $value, undef );
+	my ($topic, $value, $options) = @_;
+	return LoxBerry::IO::mqtt_set( $topic, $value, undef, $options );
 }
 
 sub mqtt_get

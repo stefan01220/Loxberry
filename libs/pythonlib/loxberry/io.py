@@ -24,6 +24,7 @@ import json as _json
 import os
 import re
 import socket
+import sys
 import time as _time
 import urllib.parse
 
@@ -39,6 +40,8 @@ MQTT_EXIT_TIMEOUT_SEC = 3   # longest wait for unsent messages at script end
 _udpsockets = {}     # {(msnr, udpport): socket}
 _mqtt_client = None   # module-global MQTT client (like Perl $mqtt)
 _mqtt_last = None     # result object of the last published message
+_mqtt5_client = None  # second connection (MQTT 5), only for messages with an expiry time
+_mqtt5_unsupported = False   # the broker refused MQTT 5
 
 
 def _ms(msnr):
@@ -406,13 +409,13 @@ def mqtt_connectiondetails():
     return cred
 
 
-def _new_paho_client():
+def _new_paho_client(**kwargs):
     import paho.mqtt.client as mqtt
     # paho-mqtt 2.x requires a callback API version; 1.6 does not accept it.
     try:
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1, **kwargs)
     except (AttributeError, TypeError):
-        return mqtt.Client()
+        return mqtt.Client(**kwargs)
 
 
 def mqtt_connect():
@@ -421,12 +424,24 @@ def mqtt_connect():
     if _mqtt_client is not None:
         return _mqtt_client
 
+    client = _mqtt_open()
+    if client is None:
+        return None
+    _mqtt_client = client
+    atexit.register(_mqtt_flush, client)
+    return _mqtt_client
+
+
+def _mqtt_open(on_connect=None, **kwargs):
+    """Open a connection to the MQTT broker. Returns the paho client or None."""
     cred = mqtt_connectiondetails()
     if not cred or not cred.get("brokerhost"):
         return None
 
     try:
-        client = _new_paho_client()
+        client = _new_paho_client(**kwargs)
+        if on_connect:
+            client.on_connect = on_connect
         if cred.get("brokeruser") or cred.get("brokerpass"):
             client.username_pw_set(cred.get("brokeruser") or "",
                                    cred.get("brokerpass") or "")
@@ -446,10 +461,41 @@ def mqtt_connect():
         client.loop_start()
     except Exception:
         return None
+    return client
 
-    _mqtt_client = client
-    atexit.register(_mqtt_flush, client)
-    return _mqtt_client
+
+def _mqtt5_connect():
+    """Open the MQTT 5 connection (cached). Returns None if the broker does not support it."""
+    global _mqtt5_client, _mqtt5_unsupported
+    if _mqtt5_client is not None or _mqtt5_unsupported:
+        return _mqtt5_client
+
+    import paho.mqtt.client as mqtt
+    answer = []
+    client = _mqtt_open(
+        on_connect=lambda _c, _u, _f, reason, _p=None: answer.append(getattr(reason, "value", reason)),
+        protocol=mqtt.MQTTv5)
+    if client is None:
+        return None
+    # Older brokers refuse the connection, so wait for the answer
+    endtime = _time.monotonic() + 5
+    while not answer and _time.monotonic() < endtime:
+        _time.sleep(0.01)
+    if answer and answer[0] == 0:
+        if _mqtt_client is not None:
+            _mqtt_flush(_mqtt_client)   # keep the order
+        _mqtt5_client = client
+        atexit.register(_mqtt_flush, client)
+        return client
+
+    client.disconnect()
+    client.loop_stop()
+    # (paho-mqtt 1.5 does not pass the refusal of an older broker on)
+    if not answer or answer[0] in (0x01, 0x84):
+        print("mqtt_set-> The MQTT broker does not support MQTT 5. "
+              "Values are sent without an expiry time.", file=sys.stderr)
+        _mqtt5_unsupported = True
+    return None
 
 
 def _mqtt_flush(client):
@@ -471,14 +517,32 @@ def _mqtt_flush(client):
         pass
 
 
-def mqtt_set(topic, value, retain=False):
-    """Publish (or retain) a value to an MQTT topic. Returns the topic or None."""
+def mqtt_set(topic, value, retain=False, *, expiry=None):
+    """Publish (or retain) a value to an MQTT topic. Returns the topic or None.
+
+    expiry (optional): the broker deletes the message after this number of seconds.
+    """
     global _mqtt_last
-    client = mqtt_connect()
+    if str(expiry) == "0":
+        expiry = None
+    if expiry and not (re.fullmatch("[1-9][0-9]{0,9}", str(expiry)) and int(expiry) <= 4294967295):
+        print("mqtt_set-> Expiry time '%s' is not a number of seconds and is ignored" % expiry,
+              file=sys.stderr)
+        expiry = None
+    # Once it is open, everything goes through the MQTT 5 connection to keep the order
+    client = _mqtt5_client or (_mqtt5_connect() if expiry else None)
+    options = {}
+    if client is None:
+        client = mqtt_connect()
+    elif expiry:
+        from paho.mqtt.packettypes import PacketTypes
+        from paho.mqtt.properties import Properties
+        options["properties"] = Properties(PacketTypes.PUBLISH)
+        options["properties"].MessageExpiryInterval = int(expiry)
     if client is None:
         return None
     try:
-        info = client.publish(topic, value, retain=bool(retain))
+        info = client.publish(topic, value, retain=bool(retain), **options)
     except Exception:
         return None
     if info.rc != 0:
@@ -487,12 +551,12 @@ def mqtt_set(topic, value, retain=False):
     return topic
 
 
-def mqtt_retain(topic, value):
-    return mqtt_set(topic, value, retain=True)
+def mqtt_retain(topic, value, *, expiry=None):
+    return mqtt_set(topic, value, retain=True, expiry=expiry)
 
 
-def mqtt_publish(topic, value):
-    return mqtt_set(topic, value, retain=False)
+def mqtt_publish(topic, value, *, expiry=None):
+    return mqtt_set(topic, value, retain=False, expiry=expiry)
 
 
 def mqtt_get(topic, timeout_msecs=250):

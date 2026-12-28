@@ -646,7 +646,8 @@ function lbmqtt_createobject()
 	
 }
 
-function mqtt_set($topic, $content, $retain=false) 
+// Options (optional): ['expiry' => 3600] - the broker deletes the message after this number of seconds
+function mqtt_set($topic, $content, $retain=false, $options=null) 
 {
 	global $lbmqtt_object;
 	
@@ -658,18 +659,18 @@ function mqtt_set($topic, $content, $retain=false)
 		return;
 	}
 	error_log("mqtt_set-> $topic -> $content (retain " . (!empty($retain) ? "true" : "false") . ")");
-	if( $lbmqtt_object->set($topic, $content, $retain) === false ) {
+	if( $lbmqtt_object->set($topic, $content, $retain, $options) === false ) {
 		return;
 	}
 	return $topic;
 }
 
-function mqtt_publish($topic, $value) {
-	return mqtt_set( $topic, $value, false );
+function mqtt_publish($topic, $value, $options=null) {
+	return mqtt_set( $topic, $value, false, $options );
 }
 
-function mqtt_retain($topic, $value) {
-	return mqtt_set( $topic, $value, true );
+function mqtt_retain($topic, $value, $options=null) {
+	return mqtt_set( $topic, $value, true, $options );
 }
 
 function mqtt_get(...$args) 
@@ -695,6 +696,8 @@ class lbmqtt
 {
 	private $topicvalues = array();
 	private $connect_failed = 0;
+	private $mqtt5 = null;		// second connection (MQTT 5), only for messages with an expiry time
+	private $mqtt5_unsupported = false;
 	
 	public function __construct($mqttcreds)
 	{
@@ -705,33 +708,39 @@ class lbmqtt
 
 	private function _connect()
 	{
-		if (!empty($this->mqttcreds['tls'])) {
-			$host = $this->mqttcreds['brokerhost'];
-			$port = $this->mqttcreds['tls_brokerport'];
-			$this->mqtt = new Bluerhinos\phpMQTT($host, $port, $this->_client_id);
-			if (empty($this->mqttcreds['tls_verify'])) {
-				$this->mqtt->set_ssl_options(['verify_peer' => false, 'verify_peer_name' => false]);
-			} elseif (!empty($this->mqttcreds['tls_cafile']) && file_exists($this->mqttcreds['tls_cafile'])) {
-				$this->mqtt->set_ssl_options(['verify_peer' => true, 'verify_peer_name' => true, 'cafile' => $this->mqttcreds['tls_cafile']]);
-			}
-		} else {
-			$this->mqtt = new Bluerhinos\phpMQTT($this->mqttcreds['brokerhost'], $this->mqttcreds['brokerport'], $this->_client_id);
-		}
+		$this->mqtt = $this->_client($this->_client_id);
 		if ($this->mqtt->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
 			error_log("MQTT ({$this->mqttcreds['brokerhost']}) accessible by \e[94m\$mqtt\e[0m");
 		}
 	}
+
+	private function _client($client_id)
+	{
+		if (!empty($this->mqttcreds['tls'])) {
+			$host = $this->mqttcreds['brokerhost'];
+			$port = $this->mqttcreds['tls_brokerport'];
+			$mqtt = new Bluerhinos\phpMQTT($host, $port, $client_id);
+			if (empty($this->mqttcreds['tls_verify'])) {
+				$mqtt->set_ssl_options(['verify_peer' => false, 'verify_peer_name' => false]);
+			} elseif (!empty($this->mqttcreds['tls_cafile']) && file_exists($this->mqttcreds['tls_cafile'])) {
+				$mqtt->set_ssl_options(['verify_peer' => true, 'verify_peer_name' => true, 'cafile' => $this->mqttcreds['tls_cafile']]);
+			}
+		} else {
+			$mqtt = new Bluerhinos\phpMQTT($this->mqttcreds['brokerhost'], $this->mqttcreds['brokerport'], $client_id);
+		}
+		return $mqtt;
+	}
 	
 	// Connects again after a pause (the broker closes idle connections) or a restart of the broker
-	private function _ready()
+	private function _ready($mqtt)
 	{
-		if ($this->mqtt->connected()) {
+		if ($mqtt->connected()) {
 			return true;
 		}
 		if (time() - $this->connect_failed < 10) {
 			return false;	// do not wait for the broker with every value
 		}
-		if (@$this->mqtt->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
+		if (@$mqtt->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
 			return true;
 		}
 		error_log("MQTT ({$this->mqttcreds['brokerhost']}) not reachable, values are not sent");
@@ -739,30 +748,56 @@ class lbmqtt
 		return false;
 	}
 
-	private function _send($topic, $content, $retain=false) 
+	// Opens the MQTT 5 connection. Returns false if the broker does not support it.
+	private function _connect5()
 	{
-		if (!$this->_ready()) {
+		if ($this->mqtt5 or $this->mqtt5_unsupported or time() - $this->connect_failed < 10) {
+			return (bool) $this->mqtt5;
+		}
+		$client = $this->_client($this->_client_id . "_5");
+		$client->mqtt5 = true;
+		if (@$client->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
+			$this->mqtt5 = $client;
+			return true;
+		}
+		if ($client->connack === 0x01 or $client->connack === 0x84) {
+			error_log("mqtt_set-> The MQTT broker does not support MQTT 5. Values are sent without an expiry time.");
+			$this->mqtt5_unsupported = true;
+		}
+		return false;
+	}
+	
+	private function _send($topic, $content, $retain=false, $options=null) 
+	{
+		$expiry = is_array($options) ? ($options['expiry'] ?? null) : null;
+		if ($expiry and (!preg_match('/^[1-9][0-9]{0,9}\z/', (string) $expiry) or $expiry > 4294967295)) {
+			error_log("mqtt_set-> Expiry time '$expiry' is not a number of seconds and is ignored");
+			$expiry = null;
+		}
+		// Once it is open, everything goes through the MQTT 5 connection to keep the order
+		$mqtt = ($this->mqtt5 or ($expiry and $this->_connect5())) ? $this->mqtt5 : $this->mqtt;
+		if (!$this->_ready($mqtt)) {
 			return false;
 		}
-		$this->mqtt->publish( $topic, $content, 0, $retain);
+		$mqtt->publish( $topic, $content, 0, $retain, (int) $expiry);
 		return true;
 	}
-	public function set($topic, $content, $retain=false) 
+	public function set($topic, $content, $retain=false, $options=null) 
 	{
-		return $this->_send($topic, $content, $retain);
+		return $this->_send($topic, $content, $retain, $options);
 	}
-	public function publish($topic, $content) 
+	public function publish($topic, $content, $options=null) 
 	{
-		return $this->_send($topic, $content, false);
+		return $this->_send($topic, $content, false, $options);
 	}
-	public function retain($topic, $content) 
+	public function retain($topic, $content, $options=null) 
 	{
-		return $this->_send($topic, $content, true);
+		return $this->_send($topic, $content, true, $options);
 	}
 	
 	public function get($topic, $timeout_msecs = 250) {
 		// $topics[$topic] = array("qos" => 0, "function" => '_procmsg');
-		if (!$this->_ready()) {
+		if (!$this->_ready($this->mqtt)) {
 			return null;
 		}
 		$topics[$topic] = array("qos" => 0, "function" => array( $this, '_procmsg') );

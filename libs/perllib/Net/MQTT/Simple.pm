@@ -5,6 +5,8 @@ package Net::MQTT::Simple;
 # https://github.com/Juerd/Net-MQTT-Simple/issues/11
 # The _publish function connects again if nothing was sent for a while, as the
 # broker has closed the connection then.
+# An object with $self->{mqtt5} = 1 talks MQTT 5 to the broker. That is needed
+# for messages with an expiry time (#1751). The default is still MQTT 3.1.1.
 
 use strict;
 use warnings;
@@ -161,6 +163,7 @@ sub _connect {
     $self->{buffer} = "";
     $self->{actually_subscribed} = {};
     delete $self->{ping};
+    delete $self->{connack};
 
     # Connect
     my $socket_class = $self->_socket_class;
@@ -228,12 +231,12 @@ sub _send_connect {
     $flags |= 0x40 if defined $self->{username} and defined $self->{password};
 
     $self->_send("\x10" . _prepend_variable_length(pack(
-        "x C/a* C C n n/a*"
-            . ($flags & 0x04 ? "n/a* n/a*" : "")
+        "x C/a* C C n" . ($self->{mqtt5} ? "x" : "") . " n/a*"  # x = no properties
+            . ($flags & 0x04 ? ($self->{mqtt5} ? "x" : "") . "n/a* n/a*" : "")
             . ($flags & 0x80 ? "n/a*" : "")
             . ($flags & 0x40 ? "n/a*" : ""),
         $PROTOCOL_NAME,
-        $PROTOCOL_LEVEL,
+        $self->{mqtt5} ? 0x05 : $PROTOCOL_LEVEL,
         $flags,
         $KEEPALIVE_INTERVAL,
         $self->_client_identifier,
@@ -256,7 +259,7 @@ sub _send_subscribe {
 
     # Hardcoded "packet identifier" \0\x01 for now (was \0\0 but the spec
     # disallows it for subscribe packets and mosquitto started enforcing that.)
-    $self->_send("\x82" . _prepend_variable_length("\0\x01" .
+    $self->_send("\x82" . _prepend_variable_length("\0\x01" . ($self->{mqtt5} ? "\0" : "") .
         pack("(n/a* x)*", @topics)  # x = QoS 0
     ));
 
@@ -271,7 +274,7 @@ sub _send_unsubscribe {
     utf8::encode($_) for @topics;
 
     # Hardcoded "packet identifier" \0\0x01 for now; see above.
-    $self->_send("\xa2" . _prepend_variable_length("\0\x01" .
+    $self->_send("\xa2" . _prepend_variable_length("\0\x01" . ($self->{mqtt5} ? "\0" : "") .
         pack("(n/a*)*", @topics)
     ));
 
@@ -325,12 +328,26 @@ sub _parse {
     return $packet;
 }
 
+sub _ber_length {
+    # Converts the leading MQTT length (low bits first) for unpack "w"
+    my ($data) = @_;
+    my ($v, $i, $d) = (0, 0);
+    do {
+        $d = unpack "C", substr $data, $i, 1;
+        $v |= ($d & 0x7f) << (7 * $i++);
+    } while ($d & 0x80 and $i < 4);
+    return pack("w", $v) . substr $data, $i;
+}
+
 sub _incoming_publish {
     my ($self, $packet) = @_;
 
     # Because QoS is not supported, no packed ID in the data. It would
     # have been 16 bits between $topic and $message.
     my ($topic, $message) = unpack "n/a a*", $packet->{data};
+
+    # MQTT 5: skip the properties in front of the message
+    (undef, $message) = unpack "w/a a*", _ber_length($message) if $self->{mqtt5};
 
     utf8::decode($topic);
 
@@ -343,7 +360,7 @@ sub _incoming_publish {
 }
 
 sub _publish {
-    my ($self, $retain, $topic, $message) = @_;
+    my ($self, $retain, $topic, $message, $expiry) = @_;
 
     $message //= "" if $retain;
 
@@ -362,7 +379,9 @@ sub _publish {
     $self->_send(
         ($retain ? "\x31" : "\x30")
         . _prepend_variable_length(
-            pack("n/a*", $topic) . $message
+            pack("n/a*", $topic)
+            . (!$self->{mqtt5} ? "" : $expiry ? pack("C C N", 5, 0x02, $expiry) : "\0")
+            . $message
         )
     );
 }
@@ -449,6 +468,7 @@ sub tick {
         while (length $$bufref) {
             my $packet = $self->_parse() or last;
             $self->_incoming_publish($packet) if $packet->{type} == 3;
+            $self->{connack} = unpack "x C", $packet->{data} if $packet->{type} == 2;
             delete $self->{ping}              if $packet->{type} == 13;
         }
     }

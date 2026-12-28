@@ -53,6 +53,8 @@ class phpMQTT
     protected $password;            /* stores password */
 
     public $cafile;
+    public $mqtt5 = false;        /* LoxBerry: talk MQTT 5, only for publishing with an expiry time (#1751) */
+    public $connack = null;        /* LoxBerry: answer of the broker to the login */
     protected $ssl_options = null;
     protected static $known_commands = [
         1 => 'CONNECT',
@@ -186,7 +188,7 @@ class phpMQTT
         $i++; // T
         $buffer .= chr(0x54);
         $i++; // T
-        $buffer .= chr(0x04);
+        $buffer .= chr($this->mqtt5 ? 0x05 : 0x04);
         $i++; // // Protocol Level
 
         //No Will
@@ -220,10 +222,19 @@ class phpMQTT
         $buffer .= chr($this->keepalive & 0xff);
         $i++;
 
+        if ($this->mqtt5) {
+            $buffer .= chr(0);
+            $i++; // No properties
+        }
+
         $buffer .= $this->strwritestring($this->clientid, $i);
 
         //Adding will to payload
         if ($this->will !== null) {
+            if ($this->mqtt5) {
+                $buffer .= chr(0);
+                $i++; // No will properties
+            }
             $buffer .= $this->strwritestring($this->will['topic'], $i);
             $buffer .= $this->strwritestring($this->will['content'], $i);
         }
@@ -251,6 +262,13 @@ class phpMQTT
         fwrite($this->socket, $buffer);
 
         $string = $this->read(4);
+        $this->connack = strlen($string) === 4 ? ord($string[3]) : null;
+        if ($this->mqtt5) {
+            if ($this->connack === null) {
+                return false;
+            }
+            $this->read(ord($string[1]) - 2); // the properties
+        }
 
         if (ord($string[0]) >> 4 === 2 && $string[3] === chr(0)) {
             $this->_debugMessage('Connected to Broker');
@@ -418,8 +436,9 @@ class phpMQTT
      * @param $content
      * @param int $qos
      * @param bool $retain
+     * @param int|null $expiry - seconds until the broker deletes the message (needs $mqtt5)
      */
-    public function publish($topic, $content, $qos = 0, $retain = false): void
+    public function publish($topic, $content, $qos = 0, $retain = false, $expiry = null): void
     {
         $i = 0;
         $buffer = '';
@@ -432,6 +451,12 @@ class phpMQTT
             $i++;
             $buffer .= chr($id % 256);
             $i++;
+        }
+
+        if ($this->mqtt5) {
+            $properties = $expiry ? pack('CCN', 5, 0x02, $expiry) : chr(0);
+            $buffer .= $properties;
+            $i += strlen($properties);
         }
 
         $buffer .= $content;
