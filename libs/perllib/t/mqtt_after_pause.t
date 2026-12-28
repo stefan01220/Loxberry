@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # mqtt_set in Perl, PHP and Python after a pause in which the broker has closed
 # the connection, after a restart of the broker and without a broker, and values
-# that are sent right before the end of the script.
+# that are sent right before the end of the script. PHP mqtt_connect called twice.
 use strict;
 use warnings;
 use Test::More;
@@ -119,6 +119,14 @@ my %pause = (
 );
 my ( $plain, $tls, $restart ) = ( broker('plain'), broker( 'tls', 1 ), broker('restart') );
 my %script = map { my $b = $_; map { ( "$b->{dir} $_" => script( $b, $_, $pause{$_} ) ) } sort keys %pause } ( $plain, $tls );
+
+# mqtt_connect returns the phpMQTT object, also when it is called again
+# (the restart of the broker below forgets the value)
+my $again = script( $restart, 'PHP', '$first = mqtt_connect(); $second = mqtt_connect(); echo get_class($second), $second === $first ? " same" : " other";'
+	. '$second->publish("connect/2", "v", 0, true); $second->close();' );
+is( finish($again), 0, 'PHP: second mqtt_connect, script ends without an error' ) or diag substr( read_file("$again->{out}.err"), 0, 1000 );
+is( read_file( $again->{out} ), 'Bluerhinos\phpMQTT same', 'PHP: second mqtt_connect returns the same object' );
+is( retained($restart), 'connect/2', 'PHP: second mqtt_connect, the value is retained' );
 
 # Meanwhile: the broker restarts, then it is away for the next value and comes back
 my $php = script( $restart, 'PHP', 'function step($n) { echo "$n\n"; while (!file_exists(getenv("LBHOMEDIR") . "/go$n")) { usleep(50000); clearstatcache(); } }'

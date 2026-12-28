@@ -616,7 +616,7 @@ function mqtt_connect()
 
 
 	if( is_object($iomqtt_object) ) {
-		return $iomqtt_object;
+		return $iomqtt_object->mqtt;
 	}
 	
 	$mqttcreds = mqtt_connectiondetails();
