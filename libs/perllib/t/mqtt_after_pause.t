@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use Test::More;
 use Cwd qw(abs_path);
+use File::Copy qw(copy);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use FindBin;
@@ -17,6 +18,10 @@ my $repo = abs_path("$FindBin::Bin/../../..");
 my $home = abs_path( tempdir( CLEANUP => 1 ) );
 my ($mosquitto) = grep { -x } qw(/usr/sbin/mosquitto /usr/bin/mosquitto);
 plan skip_all => 'needs mosquitto and mosquitto_sub' if !$mosquitto or !-x '/usr/bin/mosquitto_sub';
+
+# The AppArmor profile of /usr/sbin/mosquitto does not allow a configuration in /tmp
+copy( $mosquitto, "$home/mosquitto" ) or die "$home/mosquitto: $!";
+chmod 0755, ( $mosquitto = "$home/mosquitto" );
 
 my @pids;
 END { local $?; for (@pids) { kill 'KILL', $_; waitpid $_, 0; } }
@@ -62,7 +67,7 @@ sub start {
 	$b->{pid} = fork() // die "fork: $!";
 	if ( !$b->{pid} ) { open( STDERR, '>>', "$b->{dir}/mosquitto.log" ); exec $mosquitto, '-c', "$b->{dir}/mosquitto.conf"; }
 	push @pids, $b->{pid};
-	wait_for( sub { IO::Socket::INET->new("127.0.0.1:$b->{port}") } ) or die 'mosquitto does not start';
+	wait_for( sub { IO::Socket::INET->new("127.0.0.1:$b->{port}") } ) or die 'mosquitto does not start: ' . read_file("$b->{dir}/mosquitto.log");
 }
 
 sub stop { my ($b) = @_; kill 'TERM', $b->{pid}; waitpid $b->{pid}, 0; }
