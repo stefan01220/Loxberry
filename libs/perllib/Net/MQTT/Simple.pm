@@ -7,11 +7,14 @@ package Net::MQTT::Simple;
 # broker has closed the connection then.
 # An object with $self->{mqtt5} = 1 talks MQTT 5 to the broker. That is needed
 # for messages with an expiry time (#1751). The default is still MQTT 3.1.1.
+# At the end of the script, the connection is closed in a way that the broker
+# still gets the last values (_finish).
 
 use strict;
 use warnings;
 
 use IO::Socket::IP;
+use Scalar::Util ();
 use Socket ();
 
 use Time::HiRes;
@@ -23,6 +26,7 @@ our $VERSION = '1.32-5LB';
 our $KEEPALIVE_INTERVAL = 60;
 our $PING_TIMEOUT = 10;
 our $RECONNECT_INTERVAL = 5;
+our $FINISH_TIMEOUT = 2;
 our $MAX_LENGTH = 2097152;    # 2 MB
 our $READ_BYTES = 16 * 1024;  # 16 kB per IO::Socket::SSL recommendation
 our $WRITE_BYTES = 16 * 1024; # 16 kB per IO::Socket::SSL maximum
@@ -30,6 +34,7 @@ our $PROTOCOL_LEVEL = 0x04;   # 0x03 in v3.1, 0x04 in v3.1.1
 our $PROTOCOL_NAME = "MQTT";  # MQIsdp in v3.1, MQTT in v3.1.1
 
 my $global;
+my %clients;    # objects with a connection (weak references), for the END block
 
 sub _default_port { 1883 }
 sub _socket_class { 'IO::Socket::IP' }
@@ -177,6 +182,8 @@ sub _connect {
         warn "$0: connect: " . $self->_socket_error . "\n";
         return;
     }
+    $self->{socket_pid} = $$;
+    Scalar::Util::weaken( $clients{ Scalar::Util::refaddr($self) } = $self );
 
     # Say hello
     local $self->{skip_connect} = 1;  # avoid infinite recursion :-)
@@ -542,8 +549,7 @@ sub disconnect {
 
     if ($self->{socket} and $self->{socket}->connected) {
         $self->_send(pack "C x", 0xe0);
-        $self->{socket}->shutdown(Socket::SHUT_WR);
-        $self->{socket}->close;
+        $self->_finish;
     }
 
     $self->_drop_connection;
@@ -554,6 +560,43 @@ sub _drop_connection {
 
     delete $self->{socket};
     $self->{last_connect} = 0;
+}
+
+# Closes the connection after the broker has read everything. If answers of the
+# broker (e.g. CONNACK) are still unread on close, the kernel resets the
+# connection, and the broker loses the values that it has not read yet. No
+# DISCONNECT is sent here, as the broker would drop the last will then.
+sub _finish {
+    my ($self) = @_;
+
+    my $socket = delete $self->{socket} or return;
+    return if $self->{socket_pid} != $$;    # the connection belongs to the parent process
+
+    $socket->stop_SSL(SSL_fast_shutdown => 1) if $self->_secure;
+    shutdown($socket, Socket::SHUT_WR) or return;
+
+    my $end = Time::HiRes::time() + $FINISH_TIMEOUT;
+    while ((my $timeout = $end - Time::HiRes::time()) > 0) {
+        my $r = '';
+        vec($r, fileno($socket), 1) = 1;
+        select($r, undef, undef, $timeout) > 0 or last;
+        defined recv($socket, my $unread, $READ_BYTES, 0) or last;
+        length $unread or last;    # closed by the broker
+    }
+}
+
+sub DESTROY {
+    my ($self) = @_;
+
+    return if ${^GLOBAL_PHASE} eq 'DESTRUCT';
+    delete $clients{ Scalar::Util::refaddr($self) };
+    local ($@, $!, $?);
+    eval { $self->_finish };
+}
+
+END {
+    local ($@, $!, $?);
+    eval { $_->_finish } for grep { defined } values %clients;
 }
 
 1;

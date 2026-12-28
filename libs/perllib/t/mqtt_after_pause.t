@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # mqtt_set in Perl, PHP and Python after a pause in which the broker has closed
-# the connection, after a restart of the broker and without a broker.
+# the connection, after a restart of the broker and without a broker, and values
+# that are sent right before the end of the script.
 use strict;
 use warnings;
 use Test::More;
@@ -150,6 +151,61 @@ for my $b ( $plain, $tls ) {
 	is( join( ' ', $got =~ /(PHP\S+)/g ),    'PHP/0 PHP/1 PHP/2 PHP/3 PHP/4', "PHP, $mode: all values after a pause" );
 	is( join( ' ', $got =~ /(Python\S+)/g ), 'Python/1 Python/2 Python/3',     "Python, $mode: all values after a pause" );
 	is( read_file("$b->{dir}/PHP.out"), 'v', "PHP, $mode: mqtt_get after a pause" );
+}
+
+# The last value before the end of a Perl script. If the script has not read the answers of
+# the broker, the kernel resets the connection, and the value can get lost on a busy system.
+# This broker notes how the connection ends: "end" or "reset". It keeps its side open for
+# topic "slow", so the script has to end by itself.
+my $server = IO::Socket::INET->new( Listen => 5, LocalAddr => '127.0.0.1' ) or die $!;
+my $last   = { dir => "$home/last" };
+make_path( map { "$last->{dir}/$_" } qw(config/system data/system log/system_tmpfs) );
+write_file( "$last->{dir}/config/system/general.json", encode_json( {
+	Base => { Version => '4.0.0', Lang => 'en' }, Timeserver => { Timezone => 'Europe/Berlin' }, Miniserver => {},
+	Mqtt => { Uselocalbroker => 'true', Brokerhost => 'localhost', Brokerport => $server->sockport . '', Brokeruser => 'u', Brokerpass => 'p', Udpinport => '11884', Tlsenabled => 'false' },
+} ) );
+my $first = 'LoxBerry::IO::mqtt_retain("first", "v"); sleep 1; ';
+my %last = (
+	'end of the script'  => $first . 'LoxBerry::IO::mqtt_retain("last", "v"); exit 3;',
+	'die'                => $first . 'LoxBerry::IO::mqtt_retain("last", "v"); $! = 3; die "on purpose";',
+	'object goes away'   => $first . 'LoxBerry::IO::mqtt_retain("last", "v"); undef $LoxBerry::IO::mqtt; require POSIX; POSIX::_exit(3);',
+	'child process ends' => $first . 'if (!fork()) { exit 0 } wait; LoxBerry::IO::mqtt_retain("last", "v"); exit 3;',
+	'slow broker'        => $first . 'LoxBerry::IO::mqtt_retain("slow/last", "v"); exit 3;',
+);
+for my $name ( sort keys %last ) {
+	my $s = script( $last, 'Perl', $last{$name} );
+	my ( $data, $end, $c ) = ( '', 'no connection' );
+	eval {
+		local $SIG{ALRM} = sub { die "timeout\n" };
+		alarm 20;
+		$c = $server->accept;
+		sysread( $c, $data, 4096 );
+		syswrite $c, "\x20\x02\0\0";
+		my $n;
+		1 while $n = sysread( $c, $data, 4096, length $data );
+		$end = defined $n ? 'end' : 'reset';
+		alarm 0;
+		1;
+	} or $end = $@;
+	alarm 0;
+	close $c if $c and $name ne 'slow broker';
+	my $t      = time;
+	my $status = finish($s) >> 8;
+	is( "$end $status", 'end 3', "Perl, last value ($name): connection is closed without a reset, exit code is kept" ) or diag read_file("$s->{out}.err");
+	like( $data, qr/lastv/, "Perl, last value ($name): complete" );
+	unlike( $data, qr/\xe0\0\z/, "Perl, last value ($name): no DISCONNECT, the last will stays valid" );
+	cmp_ok( time - $t, '<', 5, "Perl, last value ($name): script does not hang" ) if $name eq 'slow broker';
+}
+
+# The same with a real broker and TLS, and with a last will
+my $will = 'my $m = LoxBerry::IO::mqtt_connect(); $m->last_will("last/will", "gone", 1); LoxBerry::IO::mqtt_retain("last/1", "v"); '
+	. 'LoxBerry::IO::mqtt_get("last/1"); LoxBerry::IO::mqtt_retain("last/2", "v"); exit 3;';
+for my $b ( broker('will'), broker( 'willtls', 1 ) ) {
+	my ($mode) = $b->{dir} =~ m{([^/]+)$};
+	my $s = script( $b, 'Perl', $will );
+	is( finish($s) >> 8, 3, "Perl, $mode: exit code is kept" ) or diag read_file("$s->{out}.err");
+	is( retained($b), 'last/1 last/2 last/will', "Perl, $mode: last value and last will arrive" );
+	unlike( read_file("$b->{dir}/mosquitto.log"), qr/error/i, "Perl, $mode: no error in the log of the broker" );
 }
 
 done_testing();
