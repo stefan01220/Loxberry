@@ -102,13 +102,14 @@ def broker(server, payloads, returncode):
     """Accept one client and collect the payloads of its messages. Reads late,
     like a busy broker: what the client has thrown away by then is missing."""
     conn, _addr = server.accept()
-    conn.recv(1024)
+    # The first message can arrive together with the login: keep what follows it
+    data = conn.recv(1024)
+    data = data[2 + data[1]:]
     conn.sendall(bytes([0x20, 2, 0, returncode]))
     if returncode:
         conn.close()
         return
     time.sleep(0.3)
-    data = b""
     try:
         while True:
             chunk = conn.recv(65536)
