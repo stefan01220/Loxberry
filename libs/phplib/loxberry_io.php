@@ -238,7 +238,8 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 // Saves the memory of msudp_send_mem and mshttp_send_mem
 function _mem_write($memfile, $mem)
 {
-	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
+	// UTF-8 like Python: LoxBerry::JSON writes an escaped umlaut back as Latin-1
+	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE, 20);
 	// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
 	// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /run/shm
 	$fh = @fopen($memfile, 'r+') ?: fopen($memfile, 'w');
@@ -495,6 +496,10 @@ function mshttp_send_mem($msnr, $params, $value = null)
 		}
 	}
 	
+	// Older versions stored the value of an input with the name Main here
+	if(!is_array($mem['Main'] ?? null)) {
+		$mem['Main'] = array();
+	}
 	if(empty($mem['Main']['timestamp'])) {
 		$mem['Main']['timestamp'] = time();
 	}

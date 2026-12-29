@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # msudp_send_mem and mshttp_send_mem: PHP, Perl, Python and the MQTT Gateway V1 use the same
-# memory files, so each of them has to see what the others have sent (#1755).
+# memory files, so each of them has to see what the others have sent (#1755, #1761).
 use strict;
 use warnings;
 use Test::More;
@@ -96,7 +96,10 @@ sub received {
 	open( STDERR, '>>', "$home/stderr.log" ) or die $!;
 	system( $code{$type}{$lang}->( $name, $value ) );
 	open( STDERR, '>&', $olderr ) or die $!;
-	return join( ',', read_file($httplog) =~ m{/dev/sps/io/\Q$name\E/(\S+)}g ) if $type eq 'http';
+	if ( $type eq 'http' ) {
+		( my $log = read_file($httplog) ) =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+		return join ',', $log =~ m{/dev/sps/io/\Q$name\E/(\S+)}g;
+	}
 	my @values;
 	while ( IO::Select->new($udp)->can_read(0.2) ) {
 		$udp->recv( my $packet, 1024 );
@@ -127,15 +130,49 @@ for my $type ( sort keys %code ) {
 	}
 }
 
-# PHP: the time stamps in the same file are kept, whatever the name of the input is
+for my $lang ( sort keys %{ $code{http} } ) {
+	# The time stamps in the same file are kept, whatever the name of the input is
+	forget();
+	is( received( 'http', $lang, 'Main', 'on' ), 'on', "$lang, input Main: is sent" );
+	is( received( 'http', $lang, 'Main', 'on' ), 'on', "$lang, input Main: is always sent" );
+	is( ref( decode_json( read_file("$shm/mshttp_mem_1.json") )->{Main} ), 'HASH', "$lang, input Main: time stamps are kept" );
+
+	# The file of an older version that stored the value there
+	write_file( "$shm/mshttp_mem_1.json", '{"Main": "on"}' );
+	is( received( 'http', $lang, 'Name', 'on' ), 'on', "$lang, value instead of the time stamps: next value is sent" );
+	is( received( 'http', $lang, 'Name', 'on' ), '',   "$lang, value instead of the time stamps: and remembered" );
+
+	# A value that did not reach the Miniserver
+	is( received( 'http', $lang, 'Down', 'on' ), 'on', "$lang, HTTP 503: is sent" );
+	is( received( 'http', $lang, 'Down', 'on' ), 'on', "$lang, HTTP 503: is sent again" );
+	is( received( 'http', $lang, 'Name', 'on' ), '',   "$lang, HTTP 503: other values are remembered" );
+}
+
+# Umlauts in the name: the file stays UTF-8, and all recognize the input
+for my $type ( sort keys %code ) {
+	for my $first ( sort keys %{ $code{$type} } ) {
+		forget();
+		received( $type, 'PHP', 'Start', 'on' );    # PHP sends everything again as long as the uptime of the Miniserver is unknown
+		is( received( $type, $first, 'Zähler', 'on' ), 'on', "$type, umlaut, $first: is sent" );
+		for my $next ( ( grep { $_ ne $first } sort keys %{ $code{$type} } ), $first ) {
+			is( received( $type, $next, 'Other', $next ), $next, "$type, umlaut, first $first, then $next: another value is sent" );
+			is( received( $type, $next, 'Zähler', 'on' ), '', "$type, umlaut, first $first, then $next: unchanged value is not sent" );
+		}
+		my ($file) = glob("$shm/*");
+		ok( utf8::decode( my $content = read_file($file) ), "$type, umlaut, $first: file is UTF-8" );
+	}
+}
+
+# A file with Latin-1 umlauts, written by an older version
+if ( $code{http}{Python} ) {
+	write_file( "$shm/mshttp_mem_1.json", qq({"Main": {"timestamp": 1}, "Z\xe4hler": "on"}) );
+	is( received( 'http', 'Python', 'Name', 'on' ), 'on', 'Python, Latin-1 file: value is sent' );
+	is( received( 'http', 'Python', 'Name', 'on' ), '',   'Python, Latin-1 file: value is remembered' );
+}
+
 forget();
-is( received( 'http', 'PHP', 'Main', 'on' ), 'on', 'input "Main": is sent' );
-is( received( 'http', 'PHP', 'Main', 'on' ), 'on', 'input "Main": is always sent' );
-is( ref( decode_json( read_file("$shm/mshttp_mem_1.json") )->{Main} ), 'HASH', 'input "Main": time stamps are kept' );
 is( received( 'http', 'PHP', '7', 'on' ), 'on', 'numeric name: is sent' );
 is( received( 'http', 'PHP', '7', 'on' ), '',   'numeric name: unchanged value is not sent' );
-is( received( 'http', 'PHP', 'Down', 'on' ), 'on', 'HTTP 503: is sent' );
-is( received( 'http', 'PHP', 'Down', 'on' ), 'on', 'HTTP 503: is sent again' );
 
 # PHP: the file of an older version, and all values are sent again after an hour
 my $mem = decode_json( read_file("$shm/mshttp_mem_1.json") );

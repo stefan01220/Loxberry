@@ -207,6 +207,16 @@ def _mshttp_send(msnr, params):
     return (response, notreached)
 
 
+def _mem_open(memobj, memfile):
+    """Open a memory file. If it cannot be read (Latin-1 umlauts from Perl,
+    broken JSON), start with an empty one: then all values are sent again."""
+    try:
+        return memobj.open(filename=memfile, writeonclose=True)
+    except ValueError:
+        os.truncate(memfile, 0)
+        return memobj.open(filename=memfile, writeonclose=True)
+
+
 def _mem_forget(memfile, sent, section=None):
     """Remove values that were not sent, so that the next call sends them again.
     Reads the file again: another process may have stored values meanwhile."""
@@ -229,10 +239,13 @@ def mshttp_send_mem(msnr, params):
     from .json import LoxBerryJSON
     memfile = "/run/shm/mshttp_mem_%s.json" % msnr
     memobj = LoxBerryJSON()
-    mem = memobj.open(filename=memfile, writeonclose=True)
+    mem = _mem_open(memobj, memfile)
 
     sendall = False
-    main = mem.setdefault("Main", {})
+    # Older versions stored the value of an input with the name Main here
+    if not isinstance(mem.get("Main"), dict):
+        mem["Main"] = {}
+    main = mem["Main"]
     if not main.get("timestamp"):
         main["timestamp"] = int(_time.time())
         sendall = True
@@ -258,9 +271,13 @@ def mshttp_send_mem(msnr, params):
             if k != "Main":
                 del mem[k]
 
+    # An input with the name Main cannot be remembered and is always sent:
+    # Main contains the time stamps
     newparams = {}
     for name, value in params.items():
-        if str(mem.get(name)) != str(value) or sendall:
+        if name == "Main":
+            newparams[name] = value
+        elif str(mem.get(name)) != str(value) or sendall:
             newparams[name] = value
             mem[name] = value
 
@@ -335,7 +352,7 @@ def msudp_send_mem(msnr, udpport, prefix, params):
     from .json import LoxBerryJSON
     memfile = "/run/shm/msudp_mem_%s_%s.json" % (msnr, udpport)
     memobj = LoxBerryJSON()
-    mem = memobj.open(filename=memfile, writeonclose=True)
+    mem = _mem_open(memobj, memfile)
     section = prefix if prefix else "Params"
 
     main = mem.setdefault("Main", {})

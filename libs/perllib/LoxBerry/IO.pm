@@ -187,8 +187,9 @@ sub mshttp_send_mem
 	my $memobj = LoxBerry::JSON->new();
 	my $memhash = $memobj->open(filename => $memfile, writeonclose => 1);
 		
-	if(! defined $memhash->{Main}) {
-		$memhash->{Main} = ();
+	# Older versions stored the value of an input with the name Main here
+	if(ref($memhash->{Main}) ne 'HASH') {
+		$memhash->{Main} = {};
 	}
 	if (! defined $memhash->{Main}->{timestamp}) {
 		# print STDERR "Setting timestamp\n";
@@ -228,8 +229,13 @@ sub mshttp_send_mem
 	}
 
 	# Build new delta parameter list
+	# An input with the name Main cannot be remembered and is always sent: Main contains the time stamps
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
 			
+		if ($params[$pidx] eq 'Main') {
+			push(@newparams, $params[$pidx], $params[$pidx+1]);
+			next;
+		}
 		if (! exists $memhash->{$params[$pidx]} or $memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
 			push(@newparams, $params[$pidx], $params[$pidx+1]);
 			$memhash->{$params[$pidx]} = $params[$pidx+1];
@@ -241,7 +247,7 @@ sub mshttp_send_mem
 	if (@newparams) {
 		my ($response, $notreached) = _mshttp_send($msnr, @newparams);
 		# Send these again with the next call, even if the value is unchanged
-		delete $memhash->{$_} for (@$notreached);
+		delete $memhash->{$_} for (grep { $_ ne 'Main' } @$notreached);
 		return %$response if (@newparams > 2);
 		return $response->{$newparams[0]};
 	} else {
