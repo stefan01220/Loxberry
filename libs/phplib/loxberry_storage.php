@@ -50,10 +50,15 @@ function get_storage_html ($args)
 function get_netshares($readwriteonly = false, $forcereload = false)
 {
 	global $lbhomedir;
-	static $netshares_cache = null;
+	// Cached lists: all shares (0), writable shares only (1)
+	static $netshares_cache = array();
 
-	if ($netshares_cache !== null && !$forcereload) {
-		return $netshares_cache;
+	$cachekey = $readwriteonly ? 1 : 0;
+	if ($forcereload) {
+		$netshares_cache = array();
+	}
+	if (isset($netshares_cache[$cachekey])) {
+		return $netshares_cache[$cachekey];
 	}
 
 	$storagebase = $lbhomedir . "/system/storage";
@@ -121,7 +126,7 @@ function get_netshares($readwriteonly = false, $forcereload = false)
 		}
 	}
 
-	$netshares_cache = $netshares;
+	$netshares_cache[$cachekey] = $netshares;
 	return $netshares;
 }
 

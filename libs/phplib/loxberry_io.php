@@ -12,6 +12,8 @@ $LBIOVERSION = "3.0.1.1";
 function msudp_send($msnr, $udpport, $prefix, $params)
 {
 	global $udpsocket;
+	global $udp_delimiter;
+	$delimiter = $udp_delimiter ?? '=';
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -88,7 +90,7 @@ function msudp_send($msnr, $udpport, $prefix, $params)
 		// echo "Param: $param Value $value\n";
 		$parinline++;
 		$oldline = $line;
-		$line .= $param . $udp_delimiter . $value . ' ';
+		$line .= $param . $delimiter . $value . ' ';
 		// echo "Line: $line\n";
 		$currlen = strlen($prefix) + strlen($line);
 		if ($parinline == 1 && $currlen > 220) {
@@ -105,7 +107,7 @@ function msudp_send($msnr, $udpport, $prefix, $params)
 			if(!empty($udpresp)) {
 				$udperror = 1;
 			}
-			$line = $param . $udp_delimiter . $value . ' ';
+			$line = $param . $delimiter . $value . ' ';
 			$parinline = 1;
 		}
 	}
@@ -145,6 +147,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/msudp_mem_{$msnr}_{$udpport}.json";
+	$mem_changed = false;
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -181,10 +184,14 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 		$mem['Main']['lastMSRebootCheck'] = time();
 		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
@@ -212,30 +219,58 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 			if(!isset($mem[$prefixsection])) {
 				$mem[$prefixsection] = array();
 			}
-			$mem[$prefixsection] = array_merge($mem[$prefixsection], $newparams);
-			// array_push($mem['Params'], $newparams);
-			//echo "AFTER:\n";
-			//echo var_dump($mem);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
-			
+			// array_replace keeps numeric names, array_merge would renumber them
+			$mem[$prefixsection] = array_replace($mem[$prefixsection], $newparams);
+			$mem_changed = true;
 		}
 	} else {
 		$udpres = "cached";
 	}
 	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
+	}
+	
 	return $udpres;
 }
 
+// _mem_write (internal)
+// Saves the memory of msudp_send_mem and mshttp_send_mem
+function _mem_write($memfile, $mem)
+{
+	// Umlauts as UTF-8, not as \u00e4: Perl would write such a character back as Latin-1,
+	// and Python cannot read that
+	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE, 20);
+	// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
+	// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /run/shm
+	$fh = @fopen($memfile, 'r+') ?: fopen($memfile, 'w');
+	if($fh === false) {
+		return;
+	}
+	fwrite($fh, $jsonstr);
+	ftruncate($fh, strlen($jsonstr));
+	fclose($fh);
+	chown($memfile, "loxberry");
+	chgrp($memfile, "loxberry");
+}
+
 // mshttp_call
+// Returns: array( $value, $code, $resp )
 function mshttp_call($msnr, $command) 
+{
+	return array_slice(_mshttp_call($msnr, $command), 0, 3);
+}
+
+// _mshttp_call (internal)
+// Like mshttp_call, with a fourth element: true if the request did not reach the
+// Miniserver (no connection, or HTTP 5xx).
+// $connecttimeout is the longest time in seconds to wait for the connection
+function _mshttp_call($msnr, $command, $connecttimeout = null)
 {
 	$ms = LBSystem::get_miniservers();
 	if (!isset($ms[$msnr])) {
 		error_log("Miniserver $msnr not defined\n");
-		return array (null, 601, null);
+		return array (null, 601, null, true);
 	}
 	
 	$FullURI = $ms[$msnr]['FullURI'];
@@ -247,14 +282,19 @@ function mshttp_call($msnr, $command)
 	curl_setopt($ch, CURLOPT_HEADER, false);
 	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
 	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+	if($connecttimeout) {
+		curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $connecttimeout);
+	}
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+	// Still 0 if there was no connection, so nothing was sent
+	$pretransfer = curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
 	unset($ch);
 	
 	if($curl_code != 200) {	
    // echo "Errors occured\n";
 		error_log("mshttp_call: Error fetching $url: HTTP $curl_code");
-		return array (null, 500, null);
+		return array (null, 500, null, $curl_code >= 500 || ($curl_code == 0 && $pretransfer == 0));
 	}
 	
 	preg_match ( '/value\=\"(.*?)\"/' , $resp, $matches );
@@ -262,7 +302,7 @@ function mshttp_call($msnr, $command)
 	preg_match ( '/Code\=\"(.*?)\"/' , $resp, $matches );
 	$code = $matches[1];
 
-	return array ($value, $code, $resp);
+	return array ($value, $code, $resp, false);
 
 }
 
@@ -405,16 +445,7 @@ function mshttp_send($msnr, $inputs, $value = null)
 		$input_was_string = true;
 	}
 	
-	foreach ($inputs as $input => $val) {
-		// echo "Sending param: $input = $val \n";
-		list($respvalue, $respcode) = mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val)); 
-		// echo "Responseval: $respvalue Respcode: $respcode\n";
-		if($respcode == 200) {
-			$response[$input] = $respvalue;
-		} else {
-			$response[$input] = null;
-		}
-	}
+	list($response) = _mshttp_send($msnr, $inputs);
 	
 	if (isset($input_was_string)) {
 		
@@ -424,6 +455,31 @@ function mshttp_send($msnr, $inputs, $value = null)
 	}
 }
 
+// _mshttp_send (internal)
+// Returns: array( $response, $notreached )
+//   $response   Response value of every input, null if it failed
+//   $notreached Names that did not reach the Miniserver, see _mshttp_call
+function _mshttp_send($msnr, $inputs, $connecttimeout = null)
+{
+	$response = null;
+	$notreached = array();
+	
+	foreach ($inputs as $input => $val) {
+		// echo "Sending param: $input = $val \n";
+		$result = _mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val), $connecttimeout); 
+		if($result[1] == 200) {
+			$response[$input] = $result[0];
+		} else {
+			$response[$input] = null;
+			if( $result[3] ) {
+				$notreached[] = $input;
+			}
+		}
+	}
+	
+	return array($response, $notreached);
+}
+
 // mshttp_send_mem
 function mshttp_send_mem($msnr, $params, $value = null)
 {
@@ -431,6 +487,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/mshttp_mem_{$msnr}.json";
+	$mem_changed = false;
 	
 	if(file_exists($memfile)) {
 		// echo "Read file\n";
@@ -451,17 +508,21 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	if ( empty($mem['Main']['lastMSRebootCheck']) || $mem['Main']['lastMSRebootCheck'] < (time()-300)) {
 		// Check if Miniserver was rebooted after 5 minutes
 		$mem['Main']['lastMSRebootCheck'] = time();
-		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
+		list($newtxp, $code) = _mshttp_call($msnr, "/dev/lan/txp", 1);
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
 	if( $mem_sendall <> 0 ) {
-		$mem['Params'] = Null;
+		$mem = array( 'Main' => $mem['Main'] );
 		$mem['Main']['timestamp'] = time();
 		$mem_sendall = 0;
 	}
@@ -479,8 +540,10 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	
 	$newparams = array();
 	
+	// The values are next to Main, as in Perl, Python and the MQTT Gateway: all use the same file.
+	// An input with the name Main cannot be remembered and is always sent.
 	foreach ($params as $param => $value) {
-		if( !isset($mem['Params'][$param]) || $mem['Params'][$param] !== $value ) {
+		if( $param === 'Main' || !isset($mem[$param]) || $mem[$param] !== $value ) {
 			// Param has changed
 			// echo "Param changed: $param = $value\n";
 			$newparams[$param] = $value;
@@ -488,22 +551,28 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	}
 	
 	if(!empty($newparams)) {
-		$httpres = mshttp_send($msnr, $newparams);
-		if ($httpres != null) {
-			if(!isset($mem['Params'])) {
-				$mem['Params'] = array();
+		list($httpres, $notreached) = _mshttp_send($msnr, $newparams, 1);
+		foreach ($newparams as $param => $value) {
+			if( $param === 'Main' ) {
+				continue;
 			}
-			$mem['Params'] = array_merge($mem['Params'], $newparams);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
+			if( in_array($param, $notreached, true) ) {
+				// Send it again with the next call, even if the value is unchanged
+				unset($mem[$param]);
+			} else {
+				$mem[$param] = $value;
+			}
 		}
+		$mem_changed = true;
+	}
+	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
 	}
 	
 	// We need to generate a response for all values if it came from ram
 	foreach ($params as $param => $value) {
-		if(isset($mem['Params'][$param])) {
+		if($param !== 'Main' && isset($mem[$param])) {
 			$httpres[$param] = $value;
 		}
 	}
@@ -523,35 +592,30 @@ function mshttp_send_mem($msnr, $params, $value = null)
 // Read MQTT connection details and credentials from MQTT plugin
 function mqtt_connectiondetails() {
 
-	global $cfgwasread;
-	global $cfg;
-
-	if (!isset($cfgwasread)) {
-		LBSystem::read_generaljson();
-	}
+	$generaljson = LBSystem::generaljson();
 
 	$cred = array();
-	$cred['brokerhost']    = $cfg->Mqtt->Brokerhost;
-	$cred['brokerport']    = $cfg->Mqtt->Brokerport;   // plain port — always set, backward compatible
-	$cred['websocketport'] = !empty($cfg->Mqtt->Websocketport) ? $cfg->Mqtt->Websocketport : "9001";
-	$cred['brokeruser']    = $cfg->Mqtt->Brokeruser;
-	$cred['brokerpass']    = $cfg->Mqtt->Brokerpass;
-	$cred['udpinport']     = $cfg->Mqtt->Udpinport;
+	$cred['brokerhost']    = $generaljson->Mqtt->Brokerhost;
+	$cred['brokerport']    = $generaljson->Mqtt->Brokerport;   // plain port — always set, backward compatible
+	$cred['websocketport'] = !empty($generaljson->Mqtt->Websocketport) ? $generaljson->Mqtt->Websocketport : "9001";
+	$cred['brokeruser']    = $generaljson->Mqtt->Brokeruser;
+	$cred['brokerpass']    = $generaljson->Mqtt->Brokerpass;
+	$cred['udpinport']     = $generaljson->Mqtt->Udpinport;
 	$cred['brokeraddress'] = $cred['brokerhost'] . ":" . $cred['brokerport'];
 
-	$use_local = is_enabled($cfg->Mqtt->Uselocalbroker ?? 'true');
+	$use_local = is_enabled($generaljson->Mqtt->Uselocalbroker ?? 'true');
 
-	if ($use_local && is_enabled($cfg->Mqtt->Tlsenabled ?? 'false')) {
+	if ($use_local && is_enabled($generaljson->Mqtt->Tlsenabled ?? 'false')) {
 		$cred['tls']               = true;
 		$cred['tls_verify']        = false;
 		$cred['tls_cafile']        = '/etc/mosquitto/tls/ca.crt';
-		$cred['tls_brokerport']    = $cfg->Mqtt->Tlsport ?? 8883;
+		$cred['tls_brokerport']    = $generaljson->Mqtt->Tlsport ?? 8883;
 		$cred['tls_brokeraddress'] = $cred['brokerhost'] . ":" . $cred['tls_brokerport'];
-	} elseif (!$use_local && is_enabled($cfg->Mqtt->TlsExternalEnabled ?? 'false')) {
+	} elseif (!$use_local && is_enabled($generaljson->Mqtt->TlsExternalEnabled ?? 'false')) {
 		$cred['tls']               = true;
-		$cred['tls_verify']        = is_enabled($cfg->Mqtt->TlsExternalValidatecert ?? 'false');
+		$cred['tls_verify']        = is_enabled($generaljson->Mqtt->TlsExternalValidatecert ?? 'false');
 		$cred['tls_cafile']        = '/opt/loxberry/config/system/mqtt_external_ca.crt';
-		$cred['tls_brokerport']    = $cfg->Mqtt->Brokerport;   // external: TLS on the same port
+		$cred['tls_brokerport']    = $generaljson->Mqtt->Brokerport;   // external: TLS on the same port
 		$cred['tls_brokeraddress'] = $cred['brokeraddress'];
 	} else {
 		$cred['tls'] = false;
@@ -567,7 +631,7 @@ function mqtt_connect()
 
 
 	if( is_object($iomqtt_object) ) {
-		return $iomqtt_object;
+		return $iomqtt_object->mqtt;
 	}
 	
 	$mqttcreds = mqtt_connectiondetails();
@@ -609,7 +673,9 @@ function mqtt_set($topic, $content, $retain=false)
 		return;
 	}
 	error_log("mqtt_set-> $topic -> $content (retain " . (!empty($retain) ? "true" : "false") . ")");
-	$lbmqtt_object->set($topic, $content, $retain);
+	if( $lbmqtt_object->set($topic, $content, $retain) === false ) {
+		return;
+	}
 	return $topic;
 }
 
@@ -643,6 +709,7 @@ function mqtt_get(...$args)
 class lbmqtt
 {
 	private $topicvalues = array();
+	private $connect_failed = 0;
 	
 	public function __construct($mqttcreds)
 	{
@@ -670,25 +737,49 @@ class lbmqtt
 		}
 	}
 	
+	// Connects again after a pause (the broker closes idle connections) or a restart of the broker
+	private function _ready()
+	{
+		if ($this->mqtt->connected()) {
+			return true;
+		}
+		if (time() - $this->connect_failed < 10) {
+			return false;	// do not wait for the broker with every value
+		}
+		if (@$this->mqtt->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
+			return true;
+		}
+		error_log("MQTT ({$this->mqttcreds['brokerhost']}) not reachable, values are not sent");
+		$this->connect_failed = time();
+		return false;
+	}
+
 	private function _send($topic, $content, $retain=false) 
 	{
+		if (!$this->_ready()) {
+			return false;
+		}
 		$this->mqtt->publish( $topic, $content, 0, $retain);
+		return true;
 	}
 	public function set($topic, $content, $retain=false) 
 	{
-		$this->_send($topic, $content, $retain);
+		return $this->_send($topic, $content, $retain);
 	}
 	public function publish($topic, $content) 
 	{
-		$this->_send($topic, $content, false);
+		return $this->_send($topic, $content, false);
 	}
 	public function retain($topic, $content) 
 	{
-		$this->_send($topic, $content, true);
+		return $this->_send($topic, $content, true);
 	}
 	
 	public function get($topic, $timeout_msecs = 250) {
 		// $topics[$topic] = array("qos" => 0, "function" => '_procmsg');
+		if (!$this->_ready()) {
+			return null;
+		}
 		$topics[$topic] = array("qos" => 0, "function" => array( $this, '_procmsg') );
 		$this->mqtt->subscribe( $topics, 0 );
 		

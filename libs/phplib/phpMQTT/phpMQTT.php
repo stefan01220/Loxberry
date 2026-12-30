@@ -42,6 +42,7 @@ class phpMQTT
     protected $msgid = 1;            /* counter for message id */
     public $keepalive = 10;        /* default keepalive timmer */
     public $timesinceping;        /* host unix time, used to detect disconects */
+    protected $lastsent = 0;       /* LoxBerry: host unix time of the last packet to the broker */
     public $topics = [];    /* used to store currently subscribed topics */
     public $debug = false;        /* should output debug messages */
     public $address;            /* broker address */
@@ -132,6 +133,9 @@ class phpMQTT
      */
     public function connect($clean = true, $will = null, $username = null, $password = null): bool
     {
+        if (is_resource($this->socket)) {
+            fclose($this->socket);
+        }
         if ($will) {
             $this->will = $will;
         }
@@ -262,8 +266,25 @@ class phpMQTT
         }
 
         $this->timesinceping = time();
+        $this->lastsent = time();
 
         return true;
+    }
+
+    /**
+     * LoxBerry: Can the connection still be used? The broker closes it if it did not
+     * get a packet for 1.5 x keepalive. Only proc() sends pings in the meantime.
+     *
+     * @return bool
+     */
+    public function connected(): bool
+    {
+        if (!is_resource($this->socket) || time() - $this->lastsent > $this->keepalive) {
+            return false;
+        }
+        $read = [$this->socket];
+        $write = $except = null;
+        return !(@stream_select($read, $write, $except, 0) && feof($this->socket));
     }
 
     /**
@@ -350,6 +371,7 @@ class phpMQTT
         fwrite($this->socket, $head, strlen($head));
 
         $this->_fwrite($buffer);
+        $this->lastsent = time();
         $string = $this->read(2);
 
         $bytes = ord(substr($string, 1, 1));
@@ -365,6 +387,7 @@ class phpMQTT
         $head .= chr(0x00);
         fwrite($this->socket, $head, 2);
         $this->timesinceping = time();
+        $this->lastsent = time();
         $this->_debugMessage('ping sent');
     }
 
@@ -428,6 +451,7 @@ class phpMQTT
 
         fwrite($this->socket, $head, strlen($head));
         $this->_fwrite($buffer);
+        $this->lastsent = time();
     }
 
     /**

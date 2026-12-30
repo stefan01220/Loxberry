@@ -5,6 +5,7 @@
 	.rp-wrap .lb-card { margin-bottom: var(--lb-space-lg); }
 	.rp-wrap .lb-card > .lb-section-title:first-child { margin-top: 0; }
 	.rp-wrap .lb-form-row { margin-bottom: var(--lb-space-md); }
+	.rp-wrap [hidden] { display: none; }
 	.rp-choice { display: grid; gap: 8px; }
 	.rp-choice label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--lb-border-color); border-radius: var(--lb-radius); cursor: pointer; background: var(--lb-input-bg); }
 	.rp-choice label:has(input:checked) { border-color: var(--lb-primary); background: rgba(109, 172, 32, 0.06); }
@@ -41,16 +42,10 @@
 	<div class="lb-section-title"><TMPL_VAR REPORT.CARD_KIND></div>
 	<div class="rp-choice">
 		<label><input type="radio" name="rp_kind" value="core" checked><span><TMPL_VAR REPORT.KIND_CORE><small><TMPL_VAR REPORT.KIND_CORE_HINT></small></span></label>
-		<label><input type="radio" name="rp_kind" value="plugin"><span><TMPL_VAR REPORT.KIND_PLUGIN><small><TMPL_VAR REPORT.KIND_PLUGIN_HINT></small></span></label>
 		<label><input type="radio" name="rp_kind" value="question"><span><TMPL_VAR REPORT.KIND_QUESTION><small><TMPL_VAR REPORT.KIND_QUESTION_HINT></small></span></label>
 	</div>
-	<div class="lb-form-row rp-step" id="rp_pluginrow" hidden>
-		<label class="lb-form-label" for="rp_plugin"><TMPL_VAR REPORT.LABEL_PLUGIN></label>
-		<div class="lb-form-field">
-			<select id="rp_plugin" class="lb-select"></select>
-		</div>
-	</div>
 	<div class="rp-target" id="rp_target"></div>
+	<div class="lb-form-help rp-step"><TMPL_VAR REPORT.HINT_PLUGIN></div>
 </div>
 
 <div class="lb-card">
@@ -122,11 +117,7 @@
 		tooManyLogs:  "<TMPL_VAR REPORT.ERR_TOO_MANY_LOGS ESCAPE=JS>",
 		needTitle:    "<TMPL_VAR REPORT.ERR_TITLE ESCAPE=JS>",
 		needDesc:     "<TMPL_VAR REPORT.ERR_DESC ESCAPE=JS>",
-		needPlugin:   "<TMPL_VAR REPORT.ERR_PLUGIN ESCAPE=JS>",
-		choosePlugin: "<TMPL_VAR REPORT.CHOOSE_PLUGIN ESCAPE=JS>",
 		targetIssue:  "<TMPL_VAR REPORT.TARGET_ISSUE ESCAPE=JS>",
-		targetPlugin: "<TMPL_VAR REPORT.TARGET_PLUGIN ESCAPE=JS>",
-		targetNoRepo: "<TMPL_VAR REPORT.TARGET_NOREPO ESCAPE=JS>",
 		targetDisc:   "<TMPL_VAR REPORT.TARGET_DISCUSSION ESCAPE=JS>",
 		btnIssue:     "<TMPL_VAR REPORT.BTN_OPEN_ISSUE ESCAPE=JS>",
 		btnDisc:      "<TMPL_VAR REPORT.BTN_OPEN_DISCUSSION ESCAPE=JS>",
@@ -169,43 +160,20 @@
 	}
 	function fmt(tpl, a, b) { return tpl.replace('%1', a).replace('%2', b); }
 	function kind() { return $('input[name=rp_kind]:checked').val(); }
-	function plugin() {
-		var folder = $('#rp_plugin').val();
-		if (!info || !folder) return null;
-		for (var i = 0; i < info.plugins.length; i++) {
-			if (info.plugins[i].folder === folder) return info.plugins[i];
-		}
-		return null;
-	}
 	function status(sel, msg, isErr) {
 		$(sel).text(msg || '').toggleClass('rp-err', !!isErr);
 	}
 
 	// Ziel der Meldung
 	function target() {
-		var k = kind();
-		if (k === 'question') return { type: 'discussion', repo: CORE_REPO, category: 'need-help' };
-		if (k === 'plugin') {
-			var p = plugin();
-			if (p && p.repo) return { type: 'plugin', repo: p.repo };
-			return { type: 'discussion', repo: CORE_REPO, category: 'q-a-plugins' };
-		}
+		if (kind() === 'question') return { type: 'discussion', repo: CORE_REPO, category: 'need-help' };
 		return { type: 'issue', repo: CORE_REPO };
 	}
 
 	function updateKind() {
-		var k = kind();
-		$('#rp_pluginrow').prop('hidden', k !== 'plugin');
-		$('#rp_stepsrow').prop('hidden', k === 'question');
 		var t = target();
-		var text;
-		if (k === 'plugin' && !plugin()) text = '';
-		else if (t.type === 'issue') text = fmt(T.targetIssue, 'github.com/' + t.repo);
-		else if (t.type === 'plugin') text = fmt(T.targetPlugin, 'github.com/' + t.repo);
-		else if (k === 'plugin') text = T.targetNoRepo;
-		else text = T.targetDisc;
-		$('#rp_target').text(text);
-		preselectLogs();
+		$('#rp_stepsrow').prop('hidden', kind() === 'question');
+		$('#rp_target').text(t.type === 'issue' ? fmt(T.targetIssue, 'github.com/' + t.repo) : T.targetDisc);
 		$('#rp_preview').prop('hidden', true);
 	}
 
@@ -221,30 +189,14 @@
 		if (!info.logs.length) { $l.append($('<span class="rp-muted">').text(T.noLogs)); return; }
 		info.logs.forEach(function(l) {
 			var label = (l.title || l.package) + ' – ' + l.name;
-			$l.append('<label><input type="checkbox" class="rp-log" value="' + esc(l.key) + '" data-package="' + esc(l.package) + '">' +
+			$l.append('<label><input type="checkbox" class="rp-log" value="' + esc(l.key) + '">' +
 				'<span class="rp-logname">' + esc(label) + ' ' + sevBadge(l.status) + '</span><small>' + esc(l.modified) + '</small></label>');
-		});
-	}
-
-	// Bei Plugin-Fehlern den neuesten Log des Plugins vorwaehlen
-	function preselectLogs() {
-		if (!info) return;
-		var p = kind() === 'plugin' ? plugin() : null;
-		var done = false;
-		$('.rp-log').each(function() {
-			var mine = !!p && !done && this.getAttribute('data-package') === p.folder;
-			this.checked = mine;
-			if (mine) done = true;
 		});
 	}
 
 	function load() {
 		post({ action: 'info' }).done(function(d) {
 			info = d;
-			var $p = $('#rp_plugin').empty().append($('<option value="">').text(T.choosePlugin));
-			d.plugins.forEach(function(p) {
-				$p.append($('<option>').val(p.folder).text(p.title + ' ' + p.version));
-			});
 			var m = /^version: (.*)$/m.exec(d.system), mod = /^model: (.*)$/m.exec(d.system);
 			$('#rp_sysshort').text('(LoxBerry ' + (m ? m[1] : '?') + (mod ? ', ' + mod[1] : '') + ')');
 			$('#rp_plugcount').text('(' + fmt(T.plugins, d.plugins.length) + ')');
@@ -303,7 +255,7 @@
 				{ id: 'context', label: T.fContext, gh: 'Additional context', value: ctx.join('\n\n'), rows: 6, move: 2 }
 			];
 		}
-		// Freier Text (Plugin-Repo, Discussion): Abschnitte mit Ueberschrift
+		// Freier Text (Discussion): Abschnitte mit Ueberschrift
 		return [
 			{ id: 'description', label: T.fDesc, gh: 'Description', value: desc, rows: 4, move: 6 },
 			{ id: 'steps', label: T.fSteps, gh: 'Steps to reproduce', value: steps, rows: 3, move: 5 },
@@ -348,16 +300,13 @@
 			built.fields.forEach(function(f) { if (vals[f.id]) params[f.id] = val(f); });
 		} else {
 			var parts = [];
-			var p = kind() === 'plugin' ? plugin() : null;
-			if (p) parts.push('**Plugin:** ' + p.title + ' ' + p.version);
 			built.fields.forEach(function(f) {
 				if (!vals[f.id]) return;
 				var v = moved[f.id] ? T.placeholder : (f.fence ? fence(vals[f.id]) : vals[f.id]);
 				parts.push('## ' + f.gh + '\n' + v);
 			});
 			parts.push(FOOTER);
-			params = { title: vals.title, body: parts.join('\n\n') };
-			if (t.type === 'discussion') params = { category: t.category, title: params.title, body: params.body };
+			params = { category: t.category, title: vals.title, body: parts.join('\n\n') };
 		}
 		var base = 'https://github.com/' + t.repo + (t.type === 'discussion' ? '/discussions/new' : '/issues/new');
 		return base + '?' + Object.keys(params).map(function(k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
@@ -385,8 +334,6 @@
 	}
 
 	function preview() {
-		var k = kind();
-		if (k === 'plugin' && !plugin()) return status('#rp_status', T.needPlugin, true);
 		if (!$('#rp_title').val().trim()) return status('#rp_status', T.needTitle, true);
 		if (!$('#rp_desc').val().trim()) return status('#rp_status', T.needDesc, true);
 		var keys = $('.rp-log:checked').map(function() { return this.value; }).get();
@@ -462,7 +409,6 @@
 	}
 
 	$('input[name=rp_kind]').on('change', updateKind);
-	$('#rp_plugin').on('change', updateKind);
 	$('#rp_preview_btn').on('click', preview);
 	$('#rp_open_btn').on('click', openGithub);
 	$('#rp_step2_list').on('click', '.rp-copy', function() {

@@ -90,4 +90,29 @@ subtest 'escaping' => sub {
 	like( $xml, qr/Check="\\i&quot;k&quot;:\\i\\v"/, 'check escaped' );
 };
 
+subtest 'umlauts: valid XML, as decoded string and as UTF-8 bytes' => sub {
+	my $chars = "K\x{FC}che 21\x{B0} \x{20AC}";
+	my $bytes = $chars;
+	utf8::encode($bytes);
+	my $expected = 'K&#xFC;che 21&#xB0; &#x20AC;';
+	for ( [ 'decoded', $chars ], [ 'bytes', $bytes ] ) {
+		my ($name, $text) = @$_;
+		for my $type ( qw(VirtualInHttp VirtualInUdp VirtualOut) ) {
+			my $obj = LoxBerry::LoxoneTemplateBuilder->$type( Title => $text, Comment => $text );
+			my $cmd = $type . 'Cmd';
+			$obj->$cmd( Title => $text, Comment => $text );
+			my $xml = $obj->output;
+			is( attr($xml, $type, 'Title'), $expected, "$type: title ($name)" );
+			is( attr($xml, $cmd, 'Title'), $expected, "$type: command title ($name)" );
+			is( attr($xml, $cmd, 'Comment'), $expected, "$type: command comment ($name)" );
+			like( $obj->htmltable, qr/\Q$expected\E/, "$type: htmltable ($name)" );
+		}
+		is( $text, $name eq 'bytes' ? $bytes : $chars, "text of the caller is unchanged ($name)" );
+	}
+	my $VI = LoxBerry::LoxoneTemplateBuilder->VirtualInUdp( Title => "K\xFCche" );
+	is( attr($VI->output, 'VirtualInUdp', 'Title'), 'K&#xFC;che', 'Latin-1 bytes' );
+	$VI = LoxBerry::LoxoneTemplateBuilder->VirtualInUdp( Title => q{<a> & "b" 'c'} );
+	is( attr($VI->output, 'VirtualInUdp', 'Title'), '&lt;a&gt; &amp; &quot;b&quot; &#39;c&#39;', 'ASCII as before' );
+};
+
 done_testing();

@@ -54,17 +54,29 @@ jobs:
         if: github.event_name != 'pull_request'
         run: bash .github/ci/syntax-check.sh
 
+      - name: Python JSON lock tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_json_lock.py
+
       - name: Perl tests (libs/perllib/t)
         if: ${{ !cancelled() }}
         run: prove -I libs/perllib libs/perllib/t
+
+      - name: Python io tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_io.py
 
       - name: Python tests
         if: ${{ !cancelled() }}
         run: |
           rc=0
-          for t in test_auth_unit.py testmqttscan_parse.py testmqttgateway_pulse.py test_install_pth.py; do
+          for t in test_auth_unit.py testmqttscan_parse.py testmqttgateway_pulse.py test_install_pth.py test_ms_credentials.py test_gateway_login_pause.py; do
             echo "::group::$t"
             python3 "libs/pythonlib/testing/$t" || { echo "::error file=libs/pythonlib/testing/$t::$t failed"; rc=1; }
             echo "::endgroup::"
           done
           exit $rc
+
+      - name: Python log tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_log.py

@@ -58,9 +58,8 @@ class LBWeb
 		$headobj->param('LOAD_JQM',     ($is_plugin && !$nojqm) ? 1 : 0);
 
 		// Theme support — read Base.Theme from general.json (mirrors Web.pm logic)
-		LBSystem::read_generaljson();
-		global $cfg;
-		$theme = isset($cfg->Base->Theme) ? $cfg->Base->Theme : 'soft-rounded';
+		$generaljson = LBSystem::generaljson();
+		$theme = isset($generaljson->Base->Theme) ? $generaljson->Base->Theme : 'soft-rounded';
 		$_theme_map = array('classic' => 'classic-lb', 'modern' => 'soft-rounded', 'dark' => 'glass');
 		if (isset($_theme_map[$theme])) {
 			$theme = $_theme_map[$theme];
@@ -236,6 +235,11 @@ EOT;
 	{
 		global $lbpplugindir;
 		global $lbptemplatedir;
+		
+		// The page has no help: the caller shows the default text
+		if (empty($helptemplate)) {
+			return null;
+		}
 		
 		if(!empty($lbptemplatedir)) {
 			$templatedir = $lbptemplatedir;

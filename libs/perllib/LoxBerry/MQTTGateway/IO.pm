@@ -36,7 +36,7 @@ sub mshttp_send2
 	
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
 		print STDERR "Param: $params[$pidx] is $params[$pidx+1]\n" if ($DEBUG);
-		my ($respvalue, $respcode, $respraw) = LoxBerry::IO::mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
+		my ($respvalue, $respcode, $respraw, $notreached) = LoxBerry::IO::_mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
 		print STDERR "respvalue: $respvalue | respcode: $respcode\n" if ($DEBUG);
 		
 		if($respcode == 200) {
@@ -45,6 +45,7 @@ sub mshttp_send2
 		$response{$params[$pidx]}{code} = $respcode;
 		$response{$params[$pidx]}{value} = $respvalue;
 		$response{$params[$pidx]}{raw} = $respraw;
+		$response{$params[$pidx]}{notreached} = $notreached;
 		
 	}
 	return \%response;
@@ -118,17 +119,21 @@ sub mshttp_send_mem2
 
 	# Build new delta parameter list
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
-			
-		if ($memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
+		# "Main" holds the time stamps: an input with this name is always sent
+		my $ismain = $params[$pidx] eq 'Main';
+		if ($ismain or $memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
 			push(@newparams, $params[$pidx], $params[$pidx+1]);
-			$memhash->{$params[$pidx]} = $params[$pidx+1];
+			$memhash->{$params[$pidx]} = $params[$pidx+1] if (! $ismain);
 		}	
 	}
 	
 	$mem_sendall = 0;
 	
 	if (@newparams) {
-		return LoxBerry::MQTTGateway::IO::mshttp_send2($msnr, @newparams);
+		my $response = LoxBerry::MQTTGateway::IO::mshttp_send2($msnr, @newparams);
+		# Send these again with the next call, even if the value is unchanged
+		delete $memhash->{$_} for (grep { $_ ne 'Main' and $response->{$_}{notreached} } keys %$response);
+		return $response;
 	} else {
 		return;
 	}

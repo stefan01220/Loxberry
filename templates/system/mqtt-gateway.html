@@ -3115,6 +3115,13 @@ $(function () {
 		$('#udp_table_search').on('input', function() { $('#udp_table').filterable('refresh'); });
 		}
 		
+		// Topics and payloads come from the broker and can contain any character
+		function escHtml(str) {
+			return String(str)
+				.replace(/&/g,'&amp;').replace(/</g,'&lt;')
+				.replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+		}
+
 		function generate_http_table(resp) {
 			
 			$("#http_count").text(resp.health_state.stats.http_relayedcount);
@@ -3158,6 +3165,7 @@ $(function () {
 				//console.log(resp);
 				
 				var d = new Date(content.timestamp*1000); 
+				var topicHtml = escHtml(topic);
 				var toMShighest = '0';
 				
 				if( typeof resp.http[topic].toMS != 'undefined' && typeof resp.http[topic].regexfilterline == 'undefined' && typeof resp.doNotForward[topic] == 'undefined' ) {
@@ -3238,18 +3246,18 @@ $(function () {
 				}
 				
 				// Begin creation of html
-				http_row+= '<tr id='+topic.replace(/\s+/g, '_')+'>\n';
+				http_row+= '<tr id="'+escHtml(topic.replace(/\s+/g, '_'))+'">\n';
 				http_row+= '<td class="'+tdClass+'">';
 								
 				http_row+= '<img src="../../system/images/'+httpSubmitIcon+'" style="user-select: none;padding-right:6px;">';
 
-				http_row+= topic;
+				http_row+= topicHtml;
 				http_row+=` <button type="button" class="copyClipboard" title="Copy" style="display:inline-flex;align-items:center;background:none;border:none;cursor:pointer;padding:1px 3px;vertical-align:middle;opacity:0.65;color:inherit;line-height:1;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>`;
-				http_row+= `<input type="text" value="${topic}" class="datahidden">`;
+				http_row+= `<input type="text" value="${topicHtml}" class="datahidden">`;
 				
 				
 				if( topics_show_advanced == true ) {
-					http_row+= '<br><span style="font-size: 75%">(Topic <i>' + content.originaltopic + '</i>)</span>';
+					http_row+= '<br><span style="font-size: 75%">(Topic <i>' + escHtml(content.originaltopic) + '</i>)</span>';
 					
 					
 					// http_row+= '<fieldset data-role="controlgroup" data-enhanced="true" data-type="horizontal">';
@@ -3263,8 +3271,8 @@ $(function () {
 					}
 					// http_row+= '<label><input type="checkbox" name="http_cache_disabled_'+topic+'" id="http_cache_disabled_'+topic+'"data-mini="true" class="disablecache" ' + uncached +'>Disable cache</label>';
 					
-					http_row+= '<input type="checkbox" name="http_cache_disabled_'+topic+'" id="http_cache_disabled_'+topic+'" data-mini="true" class="disablecache" ' + uncached +' style="display:inline;">';
-					http_row+= '<label for="http_cache_disabled_'+topic+'" style="display:inline;">'+_lang_v1.labelDisableCache+'</label>';
+					http_row+= '<input type="checkbox" name="http_cache_disabled_'+topicHtml+'" id="http_cache_disabled_'+topicHtml+'" data-mini="true" class="disablecache" ' + uncached +' style="display:inline;">';
+					http_row+= '<label for="http_cache_disabled_'+topicHtml+'" style="display:inline;">'+_lang_v1.labelDisableCache+'</label>';
 
 
 					// Reset after send
@@ -3274,14 +3282,14 @@ $(function () {
 					// console.log(topic, "is reset after send");
 					}
 					// http_row+= '<label><input type="checkbox" name="http_reset_after_send_'+topic+'" id="http_reset_after_send_'+topic+'"data-mini="true" class="resetAfterSend" ' + resetAfterSend +'>Reset after send</label>';
-					http_row+= '&nbsp;<input type="checkbox" name="http_reset_after_send_'+topic+'" id="http_reset_after_send_'+topic+'" data-mini="true" class="resetAfterSend" '+resetAfterSend+' style="display:inline;">';
-					http_row+= '<label for="http_reset_after_send_'+topic+'" style="display:inline;">'+_lang_v1.labelResetAfterSend+'</label>';
+					http_row+= '&nbsp;<input type="checkbox" name="http_reset_after_send_'+topicHtml+'" id="http_reset_after_send_'+topicHtml+'" data-mini="true" class="resetAfterSend" '+resetAfterSend+' style="display:inline;">';
+					http_row+= '<label for="http_reset_after_send_'+topicHtml+'" style="display:inline;">'+_lang_v1.labelResetAfterSend+'</label>';
 
 					// Do not forward (V1 only)
 					if (!isV2) {
 						//http_row+= '<label><input type="checkbox" name="http_do_not_forward_'+topic+'" id="http_do_not_forward_'+topic+'"data-mini="true" class="doNotForward" ' + doNotForward +'>Do not forward</label>';
-						http_row+= '&nbsp;<input type="checkbox" name="http_do_not_forward_'+topic+'" id="http_do_not_forward_'+topic+'" data-mini="true" class="doNotForward" '+doNotForward +' style="display:inline;">';
-						http_row+= '<label for="http_do_not_forward_'+topic+'" style="display:inline;">'+_lang_v1.labelDoNotForward+'</label>';
+						http_row+= '&nbsp;<input type="checkbox" name="http_do_not_forward_'+topicHtml+'" id="http_do_not_forward_'+topicHtml+'" data-mini="true" class="doNotForward" '+doNotForward +' style="display:inline;">';
+						http_row+= '<label for="http_do_not_forward_'+topicHtml+'" style="display:inline;">'+_lang_v1.labelDoNotForward+'</label>';
 					}
 					
 					// http_row+= '</fieldset>';
@@ -3294,7 +3302,7 @@ $(function () {
 				http_row+= '<td class="'+tdClass+' topics_table_data">';
 				if( (doNotForward && !isV2) || subscriptionfiltered != 0 )
 					http_row+= '<i><s style="text-shadow:none">';
-				http_row+= content.message;
+				http_row+= escHtml(content.message);
 				if( doNotForward && !isV2 )
 					http_row+= '</s></i>';
 				
@@ -3303,7 +3311,7 @@ $(function () {
 				http_row+= '<td class="'+tdClass+' topics_table_status">' + d.toLocaleDateString('hc', date_options) + ' ' + d.toLocaleTimeString();
 				// http_row+= ' <a href="#" class="ui-btn ui-icon-delete ui-btn-icon-notext ui-corner-all ui-mini" data-topic="' + content.originaltopic +'" onclick="deleteTopic(\''+content.originaltopic+'\');"></a>';
 				
-				http_row+= '&nbsp;<a href="#" data-topic="' + content.originaltopic + '" onclick="deleteTopic(\''+content.originaltopic+'\');"><img src="../../system/images/icon-trash.png"></a>';
+				http_row+= '&nbsp;<a href="#" data-topic="' + escHtml(content.originaltopic) + '" onclick="deleteTopic(this.dataset.topic);"><img src="../../system/images/icon-trash.png"></a>';
 				
 				
 				if ( topics_show_advanced == true ) {
@@ -3351,6 +3359,7 @@ $(function () {
 			// Loop through data (UDP)
 			Object.entries(resp.udp).map(([topic, content]) => {
 				var d = new Date(content.timestamp*1000); 
+				var topicHtml = escHtml(topic);
 				
 				var doNotForward = "";
 				if( typeof cfg.doNotForward !== 'undefined' && topic.replace(/\//g, "_") in cfg.doNotForward ) {
@@ -3381,10 +3390,10 @@ $(function () {
 				if ( !udp_filter_show_entry ) return;
 				
 				udp_row+= '<tr>\n';
-				udp_row+= '<td class="'+tdClass+' topics_table_udp_data">' + topic + '=' + content.message;
+				udp_row+= '<td class="'+tdClass+' topics_table_udp_data">' + topicHtml + '=' + escHtml(content.message);
 				
 				if( topics_show_advanced == true ) {
-					udp_row+= '<br><span style="font-size: 75%">(Topic <i>' + content.originaltopic + '</i>)</span>';
+					udp_row+= '<br><span style="font-size: 75%">(Topic <i>' + escHtml(content.originaltopic) + '</i>)</span>';
 					
 					var uncached = "";
 					if( typeof cfg.Noncached !== 'undefined' && topic.replace(/\//g, "_") in cfg.Noncached ) {
@@ -3392,19 +3401,19 @@ $(function () {
 					// console.log(topic, "is uncached");
 					}
 					
-					udp_row+= '<div><label style="display:inline;"><input type="checkbox" name="udp_cache_disabled_'+topic+'" id="udp_cache_disabled_'+topic+'"data-mini="true" class="disablecache" ' + uncached + '>'+_lang_v1.labelDisableCache+'</label>';
+					udp_row+= '<div><label style="display:inline;"><input type="checkbox" name="udp_cache_disabled_'+topicHtml+'" id="udp_cache_disabled_'+topicHtml+'"data-mini="true" class="disablecache" ' + uncached + '>'+_lang_v1.labelDisableCache+'</label>';
 
 					var resetAfterSend = "";
 					if( typeof cfg.resetAfterSend !== 'undefined' && topic.replace(/\//g, "_") in cfg.resetAfterSend ) {
 						resetAfterSend = "checked";
 					// console.log(topic, "is reset after send");
 					}
-					udp_row+= '<label style="display:inline;"><input type="checkbox" name="udp_reset_after_send_'+topic+'" id="udp_reset_after_send_'+topic+'"data-mini="true" class="resetAfterSend" ' + resetAfterSend +'>'+_lang_v1.labelResetAfterSend+'</label>';
+					udp_row+= '<label style="display:inline;"><input type="checkbox" name="udp_reset_after_send_'+topicHtml+'" id="udp_reset_after_send_'+topicHtml+'"data-mini="true" class="resetAfterSend" ' + resetAfterSend +'>'+_lang_v1.labelResetAfterSend+'</label>';
 
 					// console.log(topic, "is reset after send");
 
 					if (!isV2) {
-						udp_row+= '<label style="display:inline;"><input type="checkbox" name="udp_do_not_forward_'+topic+'" id="udp_do_not_forward_'+topic+'"data-mini="true" class="doNotForward" ' + doNotForward +'>'+_lang_v1.labelDoNotForward+'</label>';
+						udp_row+= '<label style="display:inline;"><input type="checkbox" name="udp_do_not_forward_'+topicHtml+'" id="udp_do_not_forward_'+topicHtml+'"data-mini="true" class="doNotForward" ' + doNotForward +'>'+_lang_v1.labelDoNotForward+'</label>';
 					}
 					udp_row+= '</div>';
 					
@@ -3419,10 +3428,10 @@ $(function () {
 					udp_row+= '<i>'+_lang_v1.tooltipDoNotForward+'</i>';
 				else if ( (!doNotForward || isV2) && !subscriptionfiltered ) {
 					topic_tmp = 'MQTT:\\i' + topic.replace("\\", "\\\\") + '=\\i\\v';
-					udp_row+= topic_tmp;
+					udp_row+= escHtml(topic_tmp);
 					
 					udp_row+=`<button type="button" class="copyClipboard" title="Copy" style="display:inline-flex;align-items:center;background:none;border:none;cursor:pointer;padding:1px 3px;vertical-align:middle;opacity:0.65;color:inherit;line-height:1;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>`;
-					udp_row+= `<input type="text" value="${topic_tmp}" class="datahidden">`;
+					udp_row+= `<input type="text" value="${escHtml(topic_tmp)}" class="datahidden">`;
 					
 					
 				}
@@ -3432,7 +3441,7 @@ $(function () {
 				
 				udp_row+= '<td class="topics_table_status">' + d.toLocaleDateString('hc', date_options) + ' ' + d.toLocaleTimeString();
 				
-				udp_row+= '&nbsp;<a href="#" data-topic="' + topic + '" onclick="deleteTopic(\''+topic+'\');"><img src="../../system/images/icon-trash.png"></a>';
+				udp_row+= '&nbsp;<a href="#" data-topic="' + topicHtml + '" onclick="deleteTopic(this.dataset.topic);"><img src="../../system/images/icon-trash.png"></a>';
 				
 				udp_row+= '</div></td>\n';
 				udp_row+= '</tr>\n';

@@ -21,7 +21,7 @@ import base64
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import ssl
 
@@ -250,15 +250,42 @@ def parse_miniservers(general_data: dict) -> dict:
         # Brackets are only valid for IPv6 literals in URLs — strip them from any
         # host that contains no ':' so aiohttp can connect. IPv6 stays bracketed.
         fulluri = re.sub(r'\[([^\]:]+)\]', r'\1', fulluri)
+        fulluri, headers = _split_credentials(fulluri)
         prefer_https = str(ms_data.get("Preferhttps", "0"))
         transport    = str(ms_data.get("Transport", "")).lower()
         use_https    = prefer_https in ("1", "true") or transport == "https"
         result[str(ms_id)] = {
             "fulluri":   fulluri,
+            "headers":   headers,
             "ipaddress": ms_data.get("Ipaddress", ""),
             "use_https": use_https,
         }
     return result
+
+def _split_credentials(fulluri: str) -> "tuple[str, dict | None]":
+    """Take user:password@ out of Fulluri and return it as Authorization header.
+
+    aiohttp encodes credentials from the URL as Latin-1 (BasicAuth.from_url),
+    the Miniserver expects UTF-8: with an umlaut in the password every value
+    got HTTP 401 and the Miniserver's firewall then blocked the LoxBerry
+    (#1676). Fulluri carries the credentials URL-encoded. Without them in the
+    URL, debug logging no longer shows the password either.
+
+    Plain string handling, because urlsplit() raises ValueError for an address
+    like [ms.local:443]: one wrong Miniserver must not stop the gateway."""
+    scheme, sep, rest = fulluri.partition("://")
+    netloc = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if not sep or "@" not in netloc:
+        return fulluri, None
+    userinfo = netloc.rpartition("@")[0]
+    stripped = scheme + sep + rest[len(userinfo) + 1:]
+    user, _, password = userinfo.partition(":")
+    user = unquote(user, encoding="utf-8")
+    password = unquote(password, encoding="utf-8")
+    if not user and not password:
+        return stripped, None
+    token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    return stripped, {"Authorization": "Basic " + token}
 
 def parse_subscriptions(subs_data: dict) -> list:
     """Subscriptions from subscriptions.json. A topic or JSON path that is not
@@ -351,6 +378,7 @@ async def send_http(session: aiohttp.ClientSession, ms: dict,
     try:
         async with session.get(
             url,
+            headers=ms.get("headers"),
             timeout=aiohttp.ClientTimeout(total=5),
             ssl=ssl_param
         ) as resp:
@@ -394,6 +422,8 @@ async def config_watcher() -> None:
                 old_topics = {s["id"] for s in _subscriptions}
                 new_topics = {s["id"] for s in new_subs}
                 new_vis    = subscribed_vi_names(new_subs) - subscribed_vi_names(_subscriptions)
+
+                login_config_changed(_miniservers, new_ms)
 
                 _loglevel         = new_level
                 _miniservers      = new_ms
@@ -572,6 +602,7 @@ async def _process_resend(item: dict) -> None:
         # the program file does not list (it may be another kind of block).
         for ms_id in list(_guards):
             g = _guards[ms_id]
+            login_retry(ms_id)
             if _clear_missing(ms_id, target) or target not in g.vis:
                 g.vis[target] = {"state": "try"}
     else:
@@ -718,6 +749,15 @@ async def _process_mqtt(item: dict, status_event: asyncio.Event) -> None:
 #   3. a brake (slow answers) or a 429 pauses all tries; 429 also pauses sends,
 #   4. the Miniserver's program file tells which VIs exist without any 404.
 # Values that cannot go out yet are deferred (latest value per VI wins).
+#
+# Separate from the 404 points, failed logins lock the sender IP too: with a
+# wrong password every value got HTTP 401, until the Miniserver answered 403 to
+# everything on the LoxBerry (#1676). So a refused login pauses all HTTP to that
+# Miniserver, one value tries again after 1, 2, 4, 8 and then every 15 min. New
+# credentials in general.json, 'reconnect' and a resend by hand end the pause.
+# A single 403 may only mean that the user has no rights to one input. It
+# pauses only after a 401 or when several inputs in a row are refused. Once the
+# Miniserver has accepted values, only inputs that worked before count for that.
 
 FW_BUDGET_MAX          = 3       # 404s the gateway may cause in a row
 FW_BUDGET_REFILL_S     = 20.0    # one more 404 allowed every 20 s (decay is 1 per ~7 s)
@@ -726,6 +766,9 @@ FW_RETRY_MAX_S         = 86400   # retry interval doubles up to once a day
 FW_PAUSE_429_S         = 5.0     # after a 429: no HTTP at all for 5 s
 FW_PAUSE_429_DEFAULT_S = 55.0    # Retry-After if the header is missing
 FW_PROBE_PAUSE_EXTRA_S = 5.0     # tries resume Retry-After + 5 s after a 429
+FW_LOGIN_PAUSE_S       = 60.0    # first pause after a refused login, doubles ...
+FW_LOGIN_PAUSE_MAX_S   = 900.0   # ... up to 15 min
+FW_REFUSED_RUN         = 5       # different VIs refused with 403 in a row = locked out
 FW_BRAKE_DELTA_MS      = 250.0   # answer this much slower than normal = brake
 FW_RECOVER_DELTA_MS    = 100.0   # back within this much = brake over
 FW_BRAKE_RUN           = 5       # consecutive answers needed for either verdict
@@ -749,6 +792,11 @@ class MsGuard:
         self.tokens_at: float = now
         self.pause_until: float = 0.0        # all HTTP deferred (after a 429)
         self.probe_pause_until: float = 0.0  # tries deferred (after a 429)
+        self.login_pause_until: float = 0.0  # all HTTP deferred (login refused)
+        self.login_fails: int = 0            # refused logins since the last accepted one
+        self.login_status: "int | None" = None   # 401 or 403 while refused
+        self.refused: dict = {}              # vi -> time of its last 401/403 since then
+        self.held: dict = {}                 # refused values while it is open if this is the lock
         self.braked: bool = False
         self.normal_lat: deque = deque(maxlen=30)
         self.slow_run: int = 0
@@ -763,6 +811,10 @@ class MsGuard:
         self.scan_disabled: bool = False     # scan answered an HTTP error once
         self.deferred: dict = {}     # vi -> (send tuple, seq, received_at)
 
+    def paused(self, now: float) -> bool:
+        """No HTTP at all right now (firewall lock or refused login)."""
+        return now < self.pause_until or now < self.login_pause_until
+
     # -- 404 budget --------------------------------------------------------
     def _refill(self, now: float) -> None:
         if now < self.tokens_at:
@@ -775,7 +827,7 @@ class MsGuard:
     def can_probe(self, now: float) -> bool:
         self._refill(now)
         return (self.tokens >= 1.0 and not self.braked
-                and now >= self.probe_pause_until and now >= self.pause_until)
+                and now >= self.probe_pause_until and not self.paused(now))
 
     def spend(self, now: float) -> None:
         self._refill(now)
@@ -903,7 +955,7 @@ def http_decision(ms_id: str, vi: str, now: float) -> str:
     g = _guard(ms_id)
     st = g.vis.get(vi)
     if st and st["state"] == "ok":
-        return "defer" if now < g.pause_until else "send"
+        return "defer" if g.paused(now) else "send"
     if st and st["state"] == "missing":
         if st["source"] != "404" or st["retry_at"] > time.time():
             return "skip"
@@ -917,12 +969,82 @@ def http_decision(ms_id: str, vi: str, now: float) -> str:
     return "send" if g.can_probe(now) else "defer"
 
 
+def _release_held(g: MsGuard) -> None:
+    """The refused values wait like the others; one that already waits is newer."""
+    for v, item in g.held.items():
+        g.deferred.setdefault(v, item)
+    g.held.clear()
+
+
+def _login_accepted(ms_id: str) -> None:
+    g = _guard(ms_id)
+    if g.login_fails:
+        LOGOK(f"MS{ms_id} accepts the login again - HTTP resumed")
+        if g.login_status == 403:
+            # Only 403 and the login works: these inputs may have lost their
+            # rights. They count again only after they have worked again.
+            for v in g.refused:
+                if (g.vis.get(v) or {}).get("state") == "ok":
+                    g.vis[v] = {"state": "try"}
+        _release_held(g)   # refused shortly before: one more try
+    g.login_pause_until, g.login_fails, g.login_status = 0.0, 0, None
+    g.refused.clear()
+    g.held.clear()
+
+
+def _login_refused(ms_id: str, vi: str, status: int, now: float) -> None:
+    """HTTP 401/403: pause all HTTP to this miniserver, or only note the VI."""
+    g = _guard(ms_id)
+    if (status == 403 and not g.login_fails
+            and (g.vis.get(vi) or {}).get("state") != "ok"
+            and any(st.get("state") == "ok" for st in g.vis.values())):
+        return   # others work and this one never did: no rights, not locked out
+    new = vi not in g.refused
+    g.refused[vi] = now
+    # Never a 401: one pause per 5 different inputs, not one for every further
+    # input without rights before the first permitted one is tried.
+    if status == 403 and g.login_status != 401 and (
+            len(g.refused) < FW_REFUSED_RUN or (new and len(g.refused) % FW_REFUSED_RUN)):
+        return
+    pause = min(FW_LOGIN_PAUSE_S * 2 ** min(g.login_fails, 10), FW_LOGIN_PAUSE_MAX_S)
+    g.login_fails += 1
+    if g.login_status != 401:   # a 403 after a 401 is the lock
+        g.login_status = status
+    g.login_pause_until = now + pause
+    _release_held(g)
+    # A pulse must not fire minutes later, only states are sent after the pause.
+    for v in [v for v, (tup, _, _) in g.deferred.items() if tup[5]]:
+        del g.deferred[v]
+    hint = "user, password and the user's rights" if g.login_status == 403 else "user and password"
+    LOGERR(f"MS{ms_id} refuses the login (HTTP {status}) - check {hint}. "
+           f"HTTP paused {pause:.0f} s, then one value tries again")
+    if g.login_fails == 1:
+        _notify_add("login", ms_id, str(status))
+
+
+def login_retry(ms_id: str) -> None:
+    """New credentials, 'reconnect' or resend by hand: try again at once."""
+    g = _guards.get(str(ms_id))
+    if g is not None:
+        g.login_pause_until = 0.0
+
+
+def login_config_changed(old: dict, new: dict) -> None:
+    """general.json reloaded: end the pause where address or credentials changed."""
+    for ms_id, ms in new.items():
+        before = old.get(ms_id) or {}
+        if any(before.get(k) != ms.get(k) for k in ("fulluri", "headers")):
+            login_retry(ms_id)
+
+
 def http_outcome(ms_id: str, vi: str, ok: bool, status: "int | None",
                  lat_ms: "float | None", fulluri: str = "") -> None:
     """Book one HTTP answer: VI state, 404 budget, 429 pause, brake."""
     global _fw_dirty, _stat_404, _stat_429
     g = _guard(ms_id)
     now = time.monotonic()
+    if ok or status == 404:
+        _login_accepted(ms_id)
     if ok:
         was_missing = _clear_missing(ms_id, vi)
         g.vis[vi] = {"state": "ok"}
@@ -947,6 +1069,14 @@ def http_outcome(ms_id: str, vi: str, ok: bool, status: "int | None",
         LOGERR(f"MS{ms_id} answered 429 (firewall lock, Retry-After {ra:.0f} s) - "
                f"HTTP paused {FW_PAUSE_429_S:.0f} s, no tries for {ra + FW_PROBE_PAUSE_EXTRA_S:.0f} s")
         _notify_add("429", ms_id, f"{ra:.0f}")
+    elif status in (401, 403):
+        _login_refused(ms_id, vi, status, now)
+    elif g.login_fails and not ok and status != 404:
+        # No answer or 5xx, e.g. the Miniserver restarts with the corrected
+        # password: the login is still open, so the values keep waiting. The next
+        # try uses another VI, in case only this one cannot be answered.
+        g.refused[vi] = now
+        g.login_pause_until = now + FW_LOGIN_PAUSE_S
     if status is not None and status != 429 and lat_ms is not None:
         verdict = g.observe_latency(lat_ms)
         if verdict == "brake_on":
@@ -967,6 +1097,9 @@ def fw_prune(keep: set) -> None:
                 _fw_dirty = True
         for vi in [v for v in g.deferred if v not in keep]:
             del g.deferred[vi]
+        for vis in (g.refused, g.held):
+            for vi in [v for v in vis if v not in keep]:
+                del vis[vi]
         for vi in [v for v in g.override if v not in keep]:
             g.override.discard(vi)
             _fw_dirty = True
@@ -978,6 +1111,7 @@ def fw_retry_all_missing() -> None:
     """Miniserver 'reconnect': it may have a new program - try missing VIs again
     (within the budget) and read the program file once more."""
     for ms_id, g in _guards.items():
+        login_retry(ms_id)
         for st in g.vis.values():
             if st.get("state") == "missing" and st.get("source") == "404":
                 st["retry_at"] = 0
@@ -1115,6 +1249,7 @@ def notify_message(events: list, own404: dict, lang: str) -> "tuple[int, str]":
     for ms_id, evs in sorted(by_ms.items()):
         brakes = [e for e in evs if e["kind"] == "brake"]
         locks  = [e for e in evs if e["kind"] == "429"]
+        login  = [e for e in evs if e["kind"] == "login"]
         miss   = list(dict.fromkeys(e["detail"] for e in evs if e["kind"] == "missing"))
         if brakes or locks:
             severity = 3
@@ -1137,6 +1272,23 @@ def notify_message(events: list, own404: dict, lang: str) -> "tuple[int, str]":
                       f"inputs (HTTP 404) in this time; anything beyond that comes from other "
                       f"software on the LoxBerry (e.g. plugins).")
             parts.append(s)
+        if login:
+            severity = 3
+            code, at = login[-1]["detail"], login[-1]["at"]
+            if de:
+                parts.append(f"Miniserver {ms_id}: Die Anmeldung wurde um {at} abgelehnt (HTTP {code}). "
+                             f"Bitte Benutzer und Passwort in den Miniserver-Einstellungen prüfen"
+                             f"{', dazu die Rechte des Benutzers in Loxone Config' if code == '403' else ''}. "
+                             f"Damit der Miniserver den LoxBerry nicht sperrt, sendet das Gateway "
+                             f"vorerst keine Werte per HTTP und versucht es in größer werdenden "
+                             f"Abständen (höchstens 15 Minuten) erneut.")
+            else:
+                parts.append(f"Miniserver {ms_id}: The login was refused at {at} (HTTP {code}). "
+                             f"Please check user and password in the Miniserver settings"
+                             f"{', and the rights of the user in Loxone Config' if code == '403' else ''}. To keep "
+                             f"the Miniserver from locking out the LoxBerry, the gateway sends no "
+                             f"values via HTTP for now and tries again at growing intervals "
+                             f"(15 minutes at most).")
         if miss:
             shown = ", ".join(miss[:10]) + (" …" if len(miss) > 10 else "")
             if de:
@@ -1201,17 +1353,22 @@ def fw_flush_deferred(now: float) -> None:
     loop_now = asyncio.get_event_loop().time()
     for ms_id, g in _guards.items():
         q = _ms_queues.get(ms_id)
-        if q is None or not g.deferred or now < g.pause_until:
+        if q is None or not g.deferred or g.paused(now):
             continue
         probe_ok = g.can_probe(now)
         # Values from MQTT keep their sequence number (a newer value wins);
         # retries and values found by a scan carry none and bypass the dedup.
         normal, forced, seqs, recv = [], [], {}, None
-        for vi, (tup, seq, received_at) in list(g.deferred.items()):
+        # Refused VIs last, the latest one at the end: one input that never works
+        # must not be the only one that ever tries the login again.
+        for vi, (tup, seq, received_at) in sorted(g.deferred.items(),
+                                                  key=lambda d: g.refused.get(d[0], 0.0)):
             known_ok = (g.vis.get(vi) or {}).get("state") == "ok"
             if not known_ok and not probe_ok:
                 continue
             del g.deferred[vi]
+            if seq is not None and not tup[5] and seq < _latest_seq.get((ms_id, vi), seq):
+                continue   # a newer value is in the queue, it must stay the last one
             if seq is None:
                 forced.append(tup)
             else:
@@ -1250,7 +1407,7 @@ async def fw_housekeeping() -> None:
         if tick % 60 == 0:
             fw_queue_due_retries()
         fw_flush_deferred(now)
-        due = [m for m, t in _scan_due.items() if t <= now]
+        due = [m for m, t in _scan_due.items() if t <= now and now >= _guard(m).login_pause_until]
         for m in due:
             del _scan_due[m]
         if due:
@@ -1312,11 +1469,12 @@ async def ms_reboot_check(session, ms_id: str) -> None:
     ms = _miniservers.get(ms_id)
     if not ms or not ms.get("fulluri"):
         return
-    if time.monotonic() < _guard(ms_id).pause_until:
-        return   # firewall pause after a 429 - do not add requests
+    if _guard(ms_id).paused(time.monotonic()):
+        return   # firewall lock or refused login - do not add requests
     ssl_param = False if ms.get("use_https") else None
     try:
         async with session.get(ms["fulluri"] + "/dev/lan/txp",
+                               headers=ms.get("headers"),
                                timeout=aiohttp.ClientTimeout(total=5),
                                ssl=ssl_param) as resp:
             status = resp.status
@@ -1387,6 +1545,10 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             _stat_coalesced += 1
             LOGDEB(f"Newer value queued (skip): {vi_name} = {value} → MS{ms_id}")
             continue
+        # HTTP part that waited for the login: a newer value was processed meanwhile.
+        if udp_name is None and (_cache.get(vi_name) or {}).get("value") != str(value):
+            LOGDEB(f"Newer value sent (skip): {vi_name} = {value} → MS{ms_id}")
+            continue
         # Dedup is checked here (at send time, not dispatch time) so a queue
         # backlog cannot make the decision against a stale cache state.
         if not force and not should_send_ms(_cache.get(vi_name), ms_id, value, noncached):
@@ -1397,7 +1559,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             LOGWARN(f"Miniserver {ms_id} not in config")
             return
 
-        udp_out = _use_udp and bool(ms.get("ipaddress"))
+        # udp_name None: only the HTTP part is still due (see http_only below)
+        udp_out = _use_udp and bool(ms.get("ipaddress")) and udp_name is not None
         send_dt = datetime.now()
 
         # The newest value always goes into the cache - a deferred or skipped
@@ -1405,7 +1568,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         entry = _cache.setdefault(vi_name, make_cache_entry(value, ms_list))
         entry["value"]              = str(value)
         entry["miniservers"]        = list(ms_list)
-        entry["udp_name"]           = udp_name
+        if udp_name is not None:
+            entry["udp_name"]       = udp_name
         entry["last_updated"]       = send_dt.isoformat(timespec="seconds")
         entry["last_updated_epoch"] = int(send_dt.timestamp())
         pm = entry.setdefault("per_ms", {}).setdefault(str(ms_id), make_per_ms_entry(None))
@@ -1413,6 +1577,18 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         # Firewall guard: send, skip (VI missing) or defer (budget/pause). Decided
         # after the cache entry exists, so a missing state shows in the WebUI.
         http_action = http_decision(ms_id, vi_name, time.monotonic()) if _use_http else "none"
+        # HTTP waits for the login while UDP goes out now. Without sequence number:
+        # the UDP delivery must not make the dedup drop the HTTP part.
+        http_only = ((vi_name, None, value, ms_list, noncached, False), None, 0.0)
+        login_paused = http_action == "defer" and time.monotonic() < g.login_pause_until
+        if login_paused:
+            pm["http"] = make_http_result(False, g.login_status)   # shown in the WebUI
+            # The pause can take minutes: a pulse is dropped instead of firing
+            # late, and UDP does not wait for the HTTP login.
+            if resetaftersend or udp_out:
+                http_action = "skip"
+                if not resetaftersend:
+                    g.deferred[vi_name] = http_only
         if http_action in ("skip", "defer"):
             status_event.set()
 
@@ -1438,6 +1614,9 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         delivered = False
 
         if http_action == "send":
+            if not resetaftersend:
+                g.deferred.pop(vi_name, None)   # this value is newer than a waiting one
+                g.held.pop(vi_name, None)
             t0 = loop.time()
             ok, http_status = await send_http(session, ms, vi_name, value)
             http_outcome(ms_id, vi_name, ok, http_status,
@@ -1446,11 +1625,17 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             status_event.set()
             if not ok:
                 _stat_failed += 1
-            if http_status == 429:
-                # Not delivered: send again after the firewall pause.
-                g.deferred[vi_name] = (tup, seq, received_at)
-                await asyncio.sleep(0.01)
-                continue
+            if http_status == 429 or (not ok and not resetaftersend
+                                      and g.paused(time.monotonic())):
+                # Not delivered: send again after the pause.
+                if http_status == 429 or not udp_out:
+                    g.deferred[vi_name] = (tup, seq, received_at)
+                    await asyncio.sleep(0.01)
+                    continue
+                g.deferred[vi_name] = http_only
+            elif http_status == 403 and not resetaftersend and vi_name in g.refused:
+                # No rights or already the lock? Keep the value until that is clear.
+                g.held[vi_name] = http_only if udp_out else (tup, seq, received_at)
             if ok:
                 delivered = True
                 _sent_since_summary += 1
@@ -1467,7 +1652,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
                        f"total={elapsed_ms:.1f}ms | epoch={entry['last_updated_epoch']}")
             await asyncio.sleep(0.01)   # 10 ms pause between requests to this MS
         elif http_action == "skip":
-            LOGDEB(f"VI missing on MS{ms_id}, HTTP skipped: {vi_name} = {value}")
+            LOGDEB(f"{'Login refused by' if login_paused else 'VI missing on'} MS{ms_id}, "
+                   f"HTTP skipped: {vi_name} = {value}")
 
         if udp_out:
             udp_pairs.append((vi_name, udp_name, value))
@@ -1538,6 +1724,10 @@ async def _process_reset(session, ms_id: str, item: dict,
         status_event.set()
         if ok:
             LOGOK(f"Reset sent (HTTP): {vi_name} = 0 → MS{ms_id}")
+        elif http_status in (401, 403) and _guard(ms_id).paused(time.monotonic()):
+            # The 1 arrived, so the 0 has to follow after the pause.
+            _guard(ms_id).deferred[vi_name] = ((vi_name, udp_name, "0", [ms_id], True, False),
+                                               None, 0.0)
         LOGDEB(f"Cache: {vi_name} | http_status={http_status} | epoch={entry['last_updated_epoch']}")
         await asyncio.sleep(0.01)   # 10 ms pause between requests to this MS
 

@@ -7,8 +7,10 @@ use LoxBerry::Log;
 use Data::Dumper;
 use LoxBerry::Storage;
 use LoxBerry::JSON;
+use Cwd;
+use File::Temp;
 
-my $version = "3.0.1.6";
+my $version = "3.0.1.7";
 
 my $dest_bootpart_size = 256; # /boot partition in MB
 
@@ -155,6 +157,27 @@ if ( -e "/var/swap" ) {
 	$swap_alloc = $swapstat[12] * 512;
 }
 my $src_data = $src1_used - $swap_alloc;
+
+# Folders that are left out of the backup (#1746): Backup.Exclude in
+# general.json. Without this setting only the default folder of dietpi-backup
+# is left out. Not all of /mnt - DietPi keeps the data of its software (e.g.
+# databases) in /mnt/dietpi_userdata.
+my @excludes;
+my $exclude_file; # patterns for tar, deleted at the end of the script
+{
+	my $excfg = LoxBerry::JSON->new()->open( filename => "$lbsconfigdir/general.json", readonly => 1 );
+	my $list = ($excfg && $excfg->{Backup}) ? $excfg->{Backup}->{Exclude} : undef;
+	@excludes = exclude_dirs( ref($list) eq "ARRAY" ? @$list : "/mnt/dietpi-backup" );
+	$exclude_file = File::Temp->new();
+	foreach my $dir ( @excludes ) {
+		my $size = dir_size($dir);
+		LOGINF "Leaving out the content of $dir (" . LoxBerry::System::bytes_humanreadable($size) . ")";
+		$src_data -= $size;
+		print $exclude_file exclude_pattern($dir) . "\n";
+	}
+	close $exclude_file;
+	$src_data = 0 if ($src_data < 0);
+}
 
 # Size factor for the root partition of an image file (#1533): it gets
 # data x factor + 512 MiB (ext4 journal, inode tables). The old fixed 10 %
@@ -515,17 +538,9 @@ if ($desttype eq "path") {
 LOGINF "Formatting fat32 boot partition (takes a second)";
 my $vfat_volid = $src_boot_uuid;
 $vfat_volid =~ s/-//g;  # mkfs.vfat -i expects no dash
-if ($vfat_volid) {
-	execute( command => "mkfs.vfat -F 32 -i $vfat_volid $destpath1", log => $log );
-} else {
-	execute( command => "mkfs.vfat -F 32 $destpath1", log => $log );
-}
+format_partition( "mkfs.vfat -F 32 " . ($vfat_volid ? "-i $vfat_volid " : ""), $destpath1 );
 LOGINF "Formatting ext4 data partition (takes a minute or two)";
-if ($src_root_uuid) {
-	execute( command => "mkfs.ext4 -U $src_root_uuid $destpath2", log => $log );
-} else {
-	execute( command => "mkfs.ext4 $destpath2", log => $log );
-}
+format_partition( "mkfs.ext4 " . ($src_root_uuid ? "-U $src_root_uuid " : ""), $destpath2 );
 
 # If partitions got re-mounted, unmount again
 # Unmount mounted destination partitions
@@ -600,7 +615,7 @@ if ($rc ne "0") {
 }
 
 LOGINF "Copy data of root partition (this may take a long time... Please be patient.)";
-($rc) = execute( command => q{bash -c "set -o pipefail; cd /media/src2 && tar cSp --numeric-owner --warning='no-file-ignored' --exclude='swap' -f - . | (cd /media/dst2 && tar xSp -f - )"}, log => $log );
+($rc) = execute( command => q{bash -c "set -o pipefail; cd /media/src2 && tar cSp --numeric-owner --warning='no-file-ignored' --exclude='swap' --anchored --exclude-from='} . $exclude_file->filename . q{' -f - . | (cd /media/dst2 && tar xSp -f - )"}, log => $log );
 if ($rc ne "0") {
 	LOGERR "Copying the files from your root partition seems to failed. Your image/backup may be broken!";
 	log_df("/media/dst2");
@@ -868,6 +883,24 @@ sub findmnt
 	return $findmnt;
 }
 
+# Format a new partition. Right after it was created, its device node can be
+# missing for a moment, so wait for udev and try again.
+sub format_partition
+{
+	my ($mkfs, $partition) = @_;
+	my $tries = 5;
+	for my $try ( 1..$tries ) {
+		execute( command => "udevadm settle --timeout=10" );
+		my ($rc) = execute( command => $mkfs . $partition, log => $log, warn => "Formatting $partition failed (try $try of $tries)" );
+		return if ($rc eq "0");
+		sleep 2 if ($try < $tries);
+	}
+	LOGCRIT "Could not format $partition.";
+	$error++;
+	$notify .= " Could not format $partition.";
+	exit (1);
+}
+
 # Log disk space and inode usage of a mountpoint (diagnosis for failed copies)
 sub log_df
 {
@@ -878,6 +911,79 @@ sub log_df
 	chomp ($df_inodes);
 	LOGINF "Disk space usage of $mountpoint:\n$df_space";
 	LOGINF "Inode usage of $mountpoint:\n$df_inodes";
+}
+
+# Check the folders that should be left out of the backup (#1746). Returns the
+# real paths of those that can be left out, without folders inside of others.
+sub exclude_dirs
+{
+	my @dirs;
+	my $rootdev = (stat("/"))[0];
+	# The restored system needs all of @complete, and the folders in @top
+	# themselves. Links count with their target: /lib is often a link to /usr/lib.
+	my @complete = map { ( $_, Cwd::realpath($_) // () ) } ( qw(/bin /boot /etc /sbin /usr/bin /usr/sbin), glob("/lib* /usr/lib*") );
+	my @top = map { ( $_, Cwd::realpath($_) // () ) } ( qw(/opt /usr /usr/share /var /var/lib), $lbhomedir );
+	foreach my $entry ( my @list = @_ ) {
+		next if ( !defined $entry or ref($entry) or $entry eq "" );
+		if ( $entry !~ m{^/} or $entry =~ /[\r\n]/ ) {
+			LOGWARN "Cannot leave out $entry: this is not an absolute path.";
+			next;
+		}
+		utf8::downgrade( $entry, 1 ); # from JSON: the bytes of the file name, needed for umlauts
+		if ( !-d $entry ) {
+			LOGINF "$entry does not exist - nothing to leave out.";
+			next;
+		}
+		my $dir = Cwd::realpath($entry); # tar sees the real path, not a link
+		if ( !defined $dir or $dir eq "/" or ( grep { index( "$_/", "$dir/" ) == 0 } @complete, @top ) or ( grep { index( "$dir/", "$_/" ) == 0 } @complete ) ) {
+			LOGWARN "Cannot leave out $entry: the restored system would not work without it.";
+			next;
+		}
+		# A folder mounted with "bind" is on the same drive, but its data is copied
+		# from the original folder
+		my $mount = mount_of($dir);
+		if ( (stat($dir))[0] != $rootdev or $mount ne "/" ) {
+			LOGINF "$entry is in the mount $mount - nothing to leave out. Other drives are not part of the backup. If this is a folder of the system drive mounted with bind, enter the original folder.";
+			next;
+		}
+		push @dirs, $dir;
+	}
+	my @result;
+	foreach my $dir ( sort @dirs ) {
+		next if ( grep { index( "$dir/", "$_/" ) == 0 } @result );
+		push @result, $dir;
+	}
+	return @result;
+}
+
+# Mount point a folder belongs to, "/" for the root partition itself
+sub mount_of
+{
+	my ($dir) = @_;
+	open( my $findmnt, "-|", "findmnt", "-n", "-o", "TARGET", "-T", $dir ) or return "/";
+	my $line = <$findmnt> // "/";
+	close $findmnt;
+	chomp $line;
+	return $line;
+}
+
+# Pattern for tar --anchored --exclude-from: the content of the folder, but not
+# the folder itself
+sub exclude_pattern
+{
+	my ($dir) = @_;
+	$dir =~ s/([\\*?\[\]])/\\$1/g;
+	return ".$dir/*";
+}
+
+# Used space of a folder in bytes, without other drives mounted in it
+sub dir_size
+{
+	my ($dir) = @_;
+	open( my $du, "-|", "du", "-s", "-x", "--block-size=1", "--", $dir ) or return 0;
+	my $line = <$du> // "";
+	close $du;
+	return $line =~ /^(\d+)/ ? $1 : 0;
 }
 
 # Size of the image file for a size factor (#1533): boot partition plus a

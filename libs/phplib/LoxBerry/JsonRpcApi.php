@@ -2,10 +2,10 @@
 
 namespace LoxBerry;
 
-require_once "/opt/loxberry/libs/phplib/loxberry_system.php";
-require_once "/opt/loxberry/libs/phplib/loxberry_web.php";
-require_once "/opt/loxberry/libs/phplib/loxberry_io.php";
-require_once "/opt/loxberry/libs/phplib/loxberry_storage.php";
+require_once "loxberry_system.php";
+require_once LBHOMEDIR . "/libs/phplib/loxberry_web.php";
+require_once LBHOMEDIR . "/libs/phplib/loxberry_io.php";
+require_once LBHOMEDIR . "/libs/phplib/loxberry_storage.php";
 
 // Version 1.5.0.2
 
@@ -45,6 +45,7 @@ CONST PREVENTED_FUNCTIONS = [
 
 
 use Datto\JsonRpc\Evaluator;
+use Datto\JsonRpc\Exceptions\ApplicationException;
 use Datto\JsonRpc\Exceptions\ArgumentException;
 use Datto\JsonRpc\Exceptions\MethodException;
 
@@ -98,7 +99,7 @@ class JsonRpcApi implements Evaluator
 		if($func_exists) {
 			$callresp = call_user_func_array($method, $arguments);
 			if($callresp === false) {
-				throw new ApplicationException(); 
+				throw new ApplicationException("$method returned false", 1);
 			}
 			return $callresp;
 		
@@ -129,7 +130,7 @@ class JsonRpcApi implements Evaluator
 		$dirs['lbphtmldir'] = LBHOMEDIR . '/webfrontend/html/plugins/' . $plugindir;
 		$dirs['lbptemplatedir'] = LBHOMEDIR . '/templates/plugins/' . $plugindir;
 		$dirs['lbpdatadir'] = LBHOMEDIR . '/data/plugins/' . $plugindir;
-		$dirs['lbplogdir'] = LBHOMEDIR . '/logs/plugins/' . $plugindir;
+		$dirs['lbplogdir'] = LBHOMEDIR . '/log/plugins/' . $plugindir;
 		$dirs['lbpconfigdir'] = LBHOMEDIR . '/config/plugins/' . $plugindir;
 		$dirs['lbpbindir'] = LBHOMEDIR . '/bin/plugins/' . $plugindir;
 		

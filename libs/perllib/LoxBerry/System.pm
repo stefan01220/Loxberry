@@ -616,7 +616,9 @@ sub set_clouddns
 	require LoxBerry::JSON;
 	my $memfile = "$lbhomedir/log/system_tmpfs/clouddns_cache.json";
 	my $jsonobj = LoxBerry::JSON->new();
-	my $cache = $jsonobj->open(filename => $memfile);
+	# A damaged cache must not stop the script: continue with an empty one
+	my $cache = eval { $jsonobj->open(filename => $memfile) };
+	$cache = $jsonobj->parse('{}') if( ref($cache) ne 'HASH' );
 	my $cachekey = $miniservers{$msnr}{CloudURL};
 		
 	if(
@@ -1144,6 +1146,7 @@ sub check_securepin
 	my $pinerror_file = "$lbhomedir/log/system_tmpfs/securepin.errors";
 	my $pinerrobj;
 	my $pinerr;
+	my $nocounter;
 	
 	#open (my $fh, "<" , "$LoxBerry::System::lbsconfigdir/securepin.dat") or 
 	#	do {
@@ -1176,7 +1179,36 @@ sub check_securepin
 	#	}
 	#}
 	
-	if (-e $pinerror_file) {
+	# PIN checks are processed in turn (lock shared by the Perl, PHP and Python
+	# versions). A check which cannot start in time returns "locked".
+	my $pinlock;
+	if ( open($pinlock, '<', "$lbhomedir/log/system_tmpfs") ) {
+		my $until = time + 20;
+		until ( flock($pinlock, 2 | 4) ) {    # exclusive, do not block
+			if ( time >= $until ) {
+				print STDERR "SecurePIN check is busy, please try again later\n";
+				return (3);
+			}
+			select(undef, undef, undef, 0.1);
+		}
+	}
+	
+	# An unreadable counter file (e.g. only NUL bytes)
+	# makes LoxBerry::JSON die, so the PIN would never be checked again.
+	# Discard such a file. The shared lock waits for a running write().
+	if ( open(my $fh, '<', $pinerror_file) ) {
+		require JSON;
+		flock($fh, 1);
+		my $content = do { local $/; <$fh> };
+		close($fh);
+		if ( length($content) and ref(eval { JSON::from_json($content) }) ne 'HASH' ) {
+			print STDERR "check_securepin: Discarding unreadable $pinerror_file\n";
+			# If it can neither be removed nor emptied, check the PIN without counter
+			$nocounter = !( unlink($pinerror_file) or truncate($pinerror_file, 0) );
+		}
+	}
+	
+	if (-e $pinerror_file and !$nocounter) {
 		require LoxBerry::JSON;
 		$pinerrobj = LoxBerry::JSON->new();
 		$pinerr = $pinerrobj->open(filename => $pinerror_file);
@@ -1184,6 +1216,7 @@ sub check_securepin
 		if ( $pinerr and $pinerr->{locked} ) {
 			if( time < ($pinerr->{locked}+5*60) ) {
 				print STDERR "SecurePIN is locked";
+				close($pinlock) if ($pinlock);
 				sleep(3);
 				return (3);
 			} else {
@@ -1214,20 +1247,36 @@ sub check_securepin
 	#	return (undef);
 	} else {
 		# Not equal
-		require LoxBerry::JSON;
-		$pinerrobj = LoxBerry::JSON->new();
-		$pinerr = $pinerrobj->open(filename => $pinerror_file, writeonclose => 1);
-		$pinerr->{failure_count} = 0 if (! $pinerr->{failure_count});
-		sleep($pinerr->{failure_count});
-		$pinerr->{failure_count} += 1;
-		
-		$pinerr->{failure_time} = time if (! $pinerr->{failure_time});
-		if( $pinerr->{failure_count} > 5) {
-			print STDERR "SecurePIN was locked";
-			$pinerr->{locked} = time;
-			return (3);
+		my $count = 0;
+		my $result = 1;
+		if (!$nocounter) {
+			require LoxBerry::JSON;
+			$pinerrobj = LoxBerry::JSON->new();
+			$pinerr = $pinerrobj->open(filename => $pinerror_file);
+			$pinerr->{failure_count} = 0 if (! $pinerr->{failure_count});
+			sleep($pinerr->{failure_count});
+			$count = $pinerr->{failure_count} += 1;
+			
+			$pinerr->{failure_time} = time if (! $pinerr->{failure_time});
+			if( $pinerr->{failure_count} > 5) {
+				print STDERR "SecurePIN was locked";
+				$pinerr->{locked} = time;
+				$result = 3;
+			}
+			$pinerrobj->write();
+			undef $pinerrobj;
 		}
-		return (1);
+		
+		# Check that the counter was written
+		my $stored;
+		if ( !$nocounter and open(my $fh, '<', $pinerror_file) ) {
+			require JSON;
+			local $/;
+			my $data = eval { JSON::from_json( scalar <$fh> ) };
+			$stored = ref($data) eq 'HASH' && ($data->{failure_count} // 0) == $count;
+		}
+		sleep(10) if (!$stored);
+		return ($result);
 	}
 }
 

@@ -76,10 +76,32 @@ smbprotocol=`$SMBCLIENT $smbopts -d 4 -L "$key" 2>&1 |  awk 'match($0, /negotiat
 
 echo "SMB protocol: $smbprotocol" 1>&2;
 
-if [[ "$smbprotocol" == "NT1" ]] || [[ "$smbprotocol" == "LANMAN1" ]] || [[ "$smbprotocol" == "LANMAN2" ]] ; then
+# LOXBERRY
+# Additional mount options of this server (Network Shares in the web interface).
+# Only the options of this list are used, everything else is ignored. The same
+# list is in webfrontend/htmlauth/system/netshares.cgi.
+switches='noserverino|serverino|nounix|nobrl|mapchars|nomapchars|mapposix|nomapposix|noperm|seal|hard|soft|nosharesock'
+values='vers=(1\.0|2\.0|2\.1|3|3\.0|3\.02|3\.1\.1)|cache=(strict|loose|none)|sec=(ntlmssp|ntlmsspi|krb5|krb5i|none)|(actimeo|rsize|wsize|echo_interval)=[0-9]{1,10}|iocharset=[a-z0-9_-]{1,32}'
+optsfile="$(dirname "$(readlink -f /etc/creds)")/mountoptions/$key"
+extraopts=
+if [ -f "$optsfile" ]; then
+    IFS=', ' read -r -a optlist < "$optsfile"
+    for opt in "${optlist[@]}"; do
+        if [[ "$opt" =~ ^($switches|$values)$ ]]; then
+            extraopts="$extraopts,$opt"
+        else
+            echo "Mount option ignored: $opt" 1>&2;
+        fi
+    done
+fi
+
+if [[ "$extraopts" == *,vers=* ]] ; then
+    echo "Protocol version is set by the mount options" 1>&2;
+elif [[ "$smbprotocol" == "NT1" ]] || [[ "$smbprotocol" == "LANMAN1" ]] || [[ "$smbprotocol" == "LANMAN2" ]] ; then
     opts="$opts,vers=1.0"
     echo "New opts: $opts" 1>&2;
 fi
+opts="$opts$extraopts"
 
 $SMBCLIENT $smbopts -gL "$key" 2>/dev/null| awk -v "key=$key" -v "opts=$opts" -F '|' -- '
 	BEGIN	{ ORS=""; first=1 }

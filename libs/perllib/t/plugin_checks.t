@@ -76,6 +76,21 @@ case "$1" in
 esac
  */
 EOF
+
+	# a command substitution after rm is executed; "*start*)" is a case branch
+	put( 'preupgrade', <<'EOF' ),
+#!/bin/sh
+rm -f a $(update-rc.d b defaults)
+rm -f "`insserv b`"
+rm -f "$LBPDATA/x" /etc/init.d/myplugin
+case "$1" in
+	*start*) /etc/init.d/myplugin start ;;
+	*.old|*.bak) insserv myplugin ;;
+esac
+ * see /etc/init.d/foo (old)
+ ** /etc/init.d/foo
+ */ /etc/init.d/foo
+EOF
 );
 
 my @hits = LoxBerry::System::PluginChecks::sysv_usage( \@files, "$dir/" );
@@ -89,6 +104,10 @@ is_deeply(
 		'postroot.sh:3 /etc/init.d',
 		'postroot.sh:4 /etc/init.d',
 		'postroot.sh:5 update-rc.d',
+		'preupgrade:2 update-rc.d',
+		'preupgrade:3 insserv',
+		'preupgrade:6 /etc/init.d',
+		'preupgrade:7 insserv',
 		'uninstall/cleanup.sh:6 /etc/init.d',
 		'uninstall/cleanup.sh:7 update-rc.d',
 		'uninstall/cleanup.sh:8 insserv',
@@ -99,7 +118,7 @@ is_deeply(
 );
 
 is( $hits[3]{text}, 'cp $LBPCONFIG/myplugin/init /etc/init.d/myplugin', 'reports the trimmed line' );
-is( $hits[6]{text}, 'rm -f /etc/init.d/myplugin && cp new /etc/init.d/myplugin', 'a line that removes and installs is reported in full' );
+is( $hits[10]{text}, 'rm -f /etc/init.d/myplugin && cp new /etc/init.d/myplugin', 'a line that removes and installs is reported in full' );
 
 my $long = put( 'long.sh', ( 'x' x 200 ) . " /etc/init.d/foo\n" );
 my ($hit) = LoxBerry::System::PluginChecks::sysv_usage( [$long], $dir );
@@ -109,5 +128,45 @@ is( $hit->{file}, 'long.sh', 'base folder without trailing slash' );
 is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage( [ "$dir/missing" ] ) ], [], 'missing file: no hits' );
 is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage( [] ) ], [], 'no files: no hits' );
 is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage(undef) ], [], 'undef: no hits' );
+
+subtest 'hardcoded_paths' => sub {
+	my $hc = tempdir( CLEANUP => 1 );
+	my $put = sub {
+		my ( $path, $content ) = @_;
+		my $file = "$hc/$path";
+		( my $folder = $file ) =~ s{/[^/]+$}{};
+		make_path($folder);
+		open( my $fh, '>', $file ) or die "$file: $!";
+		print $fh $content;
+		close($fh);
+		return $file;
+	};
+	my @files = (
+		$put->( 'bin/run.pl',                 "my \$cfg = '/opt/loxberry/config/plugins/x';\n" ),
+		$put->( 'webfrontend/htmlauth/a.PHP', "include '/OPT/LOXBERRY/libs/phplib/loxberry_system.php';\n" ),
+		$put->( 'postinstall',                "cp x /opt/loxberry/data/plugins/x\n" ),
+		$put->( 'templates/Dashboard with 1 panel (copy).json', "{\"path\": \"/opt/loxberry/log\"}\n" ),
+		$put->( 'README.md',                  "Install to /opt/loxberry\n" ),
+		$put->( 'docs/help.HTML',             "/opt/loxberry\n" ),
+		$put->( 'data/list.txt',              "/opt/loxberry\n" ),
+		$put->( 'bin/clean.sh',               "cd \$LBPBIN/x\n" ),
+		$put->( 'lib/v1.2/noext',             "/opt/loxberry\n" ),
+	);
+
+	is_deeply(
+		[ LoxBerry::System::PluginChecks::hardcoded_paths( \@files, $hc ) ],
+		[ 'bin/run.pl', 'lib/v1.2/noext', 'postinstall', 'templates/Dashboard with 1 panel (copy).json', 'webfrontend/htmlauth/a.PHP' ],
+		'finds files with and without extension, case-insensitive; skips .md/.html/.txt; names with spaces and brackets'
+	);
+
+	is_deeply(
+		[ LoxBerry::System::PluginChecks::hardcoded_paths( \@files, $hc, ['.pl', '.json'] ) ],
+		[ 'README.md', 'data/list.txt', 'docs/help.HTML', 'lib/v1.2/noext', 'postinstall', 'webfrontend/htmlauth/a.PHP' ],
+		'own exclude list'
+	);
+
+	is_deeply( [ LoxBerry::System::PluginChecks::hardcoded_paths( [] ) ], [], 'no files: nothing' );
+	is_deeply( [ LoxBerry::System::PluginChecks::hardcoded_paths( [ "$hc/missing" ] ) ], [], 'missing file: nothing' );
+};
 
 done_testing();

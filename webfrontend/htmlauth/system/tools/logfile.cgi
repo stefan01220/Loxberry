@@ -82,8 +82,8 @@ if ($ENV{'HTTP_HOST'}) {
               'format=s'  => \$R::format,
               'offset=i'  => \$R::offset,
               'length'    => \$R::length,
-			  'package'	  => \$R::package,
-			  'name'	  => \$R::name,
+			  'package=s'	  => \$R::package,
+			  'name=s'	  => \$R::name,
   );
 
 }
@@ -123,6 +123,7 @@ if (!$R::logfile) {
 	
   } 
   else {
+    print $cgi->header(-type => 'text/plain;charset=utf-8') if ($iscgi);
     print $SL{'LOGVIEWER.ERR_MISSING_LOGPARAMETER_TXT'};
 	exit (1);
 	}
@@ -138,6 +139,14 @@ if (begins_with($R::logfile, $lbhomedir . "/log")) {
 }
 if (begins_with($R::logfile, $lbhomedir . "/data")) {
 	$R::logfile = substr($R::logfile, length($lbhomedir . "/data"));
+}
+
+# Absolute paths of the two tmp folders
+foreach my $tmpdir ("$lbhomedir/webfrontend/html/tmp", "/tmp") {
+	if (begins_with($R::logfile, "$tmpdir/") && -e $R::logfile) {
+		$R::logfile = substr($R::logfile, length($tmpdir));
+		last;
+	}
 }
 
 $R::logfile =~ s/^\///;
@@ -221,6 +230,8 @@ if ($R::length) {
 my $header;
 my $currfilesize = -s "$R::logfilepath/$R::logfile";
 
+# No header is only possible in a terminal, a webserver always needs one
+my $noheader = (!$iscgi && $R::header && $R::header eq "none");
 if (!$R::header || ($R::header ne "txt" && $R::header ne "file" && $R::header ne "html") ) {
 	$R::header = "html";
 }
@@ -245,7 +256,7 @@ if ($R::header && $R::header eq "txt") {
 	$header = $cgi->header(-type => 'text/html;charset=utf-8',
 			     -filesize => $currfilesize,
 	);
-	print $header if ($R::format ne 'template');
+	print $header if ($R::format ne 'template' && !$noheader);
 	# $header = "Content-Type: text/html\n\n";
 } 
 

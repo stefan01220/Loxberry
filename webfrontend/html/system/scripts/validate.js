@@ -301,6 +301,11 @@ function validate_convert_rule (object, rule)
 				// Check if IP Address e.g. 123.34.56.78
 				rule ='^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$';
 				break;
+			case 'ipaddrs':
+				// One or more IP addresses separated by spaces, e.g. name servers
+				rule = validate_convert_rule( object, 'special:ipaddr' ).slice( 1, -1 );
+				rule = '^\\s*' + rule + '(\\s+' + rule + ')*\\s*$';
+				break;
 			case 'hostname_or_ipaddr':
 				// Check if IP Address e.g. 123.34.56.78 or hostname
 				rule ='^(?![0-9]+$)(?!.*-$)(?!-)[a-zA-Z0-9-]{1,63}$|^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$';
@@ -332,8 +337,8 @@ function validate_convert_rule (object, rule)
 			
 			
 			case 'ssid':
-				// Check if WLAN SSID 
-				rule ='^([\\w\\u0020\\u0024\\u0040\\u005e\\u0060\\u002c\\u007c\\u0025\\u003b\\u002e\\u007e\\u0028\\u0029\\u002f\\u005c\\u007b\\u007d\\u003a\\u003f\\u005b\\u005d\\u003d\\u002d\\u002b\\u00f5\\u0023\\u0021]{1,32})$';
+				// Check if WLAN SSID: any characters, but at most 32 bytes (an umlaut has two)
+				rule = ( new TextEncoder().encode( $(object).val() ).length <= 32 ) ? '^[^\\u0000-\\u001f\\u007f]+$' : '(?=x)y';
 				break;
 			case 'wpa':
 				// Check if WLAN WPA Key 
@@ -533,11 +538,12 @@ function validate_chk_object( obj_to_validate )
 		obj = obj.replace( /(\\)/g, "" );
 		obj = obj.replace(  /(:|\.|\[|\]|,|=|@)/g, "\\$1" );
 
-		// Put the object into the global array window.obj_to_validate
-		window.obj_to_validate.push(obj);
+		// Put the object into the global array window.obj_to_validate, but only once
+		if ( $.inArray(obj, window.obj_to_validate) === -1 )
+		{
+			window.obj_to_validate.push(obj);
+		}
 	});
-	// Remove duplicates from the global array window.obj_to_validate
-	window.obj_to_validate = jQuery.unique( window.obj_to_validate );
 	// Reorganize the tooltips
 	validate_place_tooltips ();
 }
@@ -564,17 +570,22 @@ function validate_clean_objects( to_clean )
 		$( object ).css("background-color",$(object).attr("original-background-color"));
 
 		// Remove the object from the global array window.obj_to_validate
-		window.obj_to_validate.splice($.inArray(object, obj_to_validate),1);
+		validate_forget_object(object);
 	});
 	// Reorganize the tooltips
 	validate_place_tooltips ();
 }
 
+function validate_forget_object( object )
+{
+	// Remove the object from the global array window.obj_to_validate.
+	// Nothing happens if it is not in there.
+	window.obj_to_validate = $.grep( window.obj_to_validate, function(entry) { return entry !== object; } );
+}
+
 function validate_place_tooltips ()
 {
 	// Function to reorganize the tooltips
-	// Remove duplicates from window.obj_to_validate
-	window.obj_to_validate = jQuery.unique( window.obj_to_validate );
 	// Go through each object ...
 	$.each(window.obj_to_validate, function(i, single_object)
 	{
@@ -591,7 +602,7 @@ function validate_place_tooltips ()
 			if (typeof offset === 'undefined')
 			{
 				// On page switch remove old values
-				window.obj_to_validate.splice($.inArray(single_object, obj_to_validate),1);
+				validate_forget_object(single_object);
 			}
 		}, 500);
 	});

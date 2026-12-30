@@ -23,6 +23,7 @@ use LoxBerry::System;
 use LoxBerry::Web;
 use LoxBerry::Log;
 use LoxBerry::PluginDownload qw(download_plugin_archive);
+use POSIX ();
 use IO::Handle;
 use CGI::Carp qw(fatalsToBrowser);
 use CGI;
@@ -178,6 +179,13 @@ sub form {
 
 sub uninstall {
 
+	# Only the checksum of an installed plugin is accepted. Anything else (e.g. a
+	# plugin that was already removed in another tab) leads back to the plugin list.
+	if (!defined $pid || $pid !~ /\A[0-9a-f]{32}\z/
+		|| !grep { ($_->{PLUGINDB_MD5_CHECKSUM} // '') eq $pid } @plugins) {
+		&form;
+	}
+
 	if (!$answer) {
 		#print STDERR "Asking for uninstallation.";
 		$maintemplate->param("QUESTION", 1);
@@ -193,7 +201,16 @@ sub uninstall {
 		# Uninstallation
 		#print STDERR "Doing uninstallation of $pid.";
 		$maintemplate->param("UNINSTALL", 1);
-		system ("sudo $lbhomedir/sbin/plugininstall.pl action=uninstall pid=$pid > /dev/null 2>&1");
+		# Started without a shell, the output is in the plugin's uninstall logfile
+		my $installerpid = fork();
+		die "Fork failed: $!" if !defined $installerpid;
+		if ($installerpid == 0) {
+			open STDOUT, '>', '/dev/null';
+			open STDERR, '>&', \*STDOUT;
+			exec('sudo', "$lbhomedir/sbin/plugininstall.pl", 'action=uninstall', "pid=$pid")
+				or POSIX::_exit(127);
+		}
+		waitpid($installerpid, 0);
 	}
 	
 	# Print Template

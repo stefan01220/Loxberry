@@ -23,7 +23,7 @@ use LoxBerry::System;
 use LoxBerry::Web;
 use LoxBerry::Log;
 use LoxBerry::System::PluginDB;
-use LoxBerry::PluginDownload qw(download_plugin_archive);
+use LoxBerry::PluginDownload qw(download_plugin_archive curl_tls_options);
 
 use strict;
 use warnings;
@@ -195,7 +195,8 @@ foreach my $plugin (@plugins) {
 	if ( ($release || $notify) && $endpointrelease ) {
 
 		LOGINF "$pluginname: Requesting release file from $endpointrelease";
-		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw -LfksSo $releasefile $endpointrelease  2>&1`;
+		my @tlsoptions = curl_tls_options($endpointrelease);
+		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw @tlsoptions -LfsSo $releasefile $endpointrelease  2>&1`;
 		if ($? ne 0) {
 			LOGCRIT "$pluginname: Could not fetch RELEASE file. Error: $resp Continuing with prerelease/other channels if any.";
 		}
@@ -248,7 +249,8 @@ foreach my $plugin (@plugins) {
 
 		LOGINF "$pluginname: Requesting prerelease from $endpointprerelease";
 
-		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw -LfksSo $releasefile $endpointprerelease  2>&1`;
+		my @tlsoptions = curl_tls_options($endpointprerelease);
+		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw @tlsoptions -LfsSo $releasefile $endpointprerelease  2>&1`;
 		if ($? ne 0) {
 			LOGCRIT "$pluginname: Could not fetch PRERELEASE file. Error: $resp Continuing with release/other logic if applicable.";
 		}
@@ -395,6 +397,10 @@ foreach my $plugin (@plugins) {
 	# Install new version
 	#
 	if ($installarchive) {
+
+		if ( grep { ( $_ // '' ) !~ m{\A\s*https://}i } $installarchive, ( $installtype eq 'release' ? $endpointrelease : $endpointprerelease ) ) {
+			LOGWARN "$pluginname: This update is not fetched via https. Its origin cannot be verified. Please report to the plugin author.";
+		}
 
 		# Randomly file naming
 		$tempfile = generate(10);

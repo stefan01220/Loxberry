@@ -135,6 +135,50 @@ sub truncate_logfile
 }
 
 #############################################################
+# archive_logfile
+#
+# Writes $file to $file.gz and returns 1 on success, 0 on failure. The caller
+# must not empty the logfile on failure: without the archive (e.g. log ramdisk
+# full, folder not writable) its content would be lost.
+#############################################################
+
+sub archive_logfile
+{
+	my ($file) = @_;
+
+	my ($mode, $uid, $gid) = (stat($file))[2,4,5];
+	unlink ("$file.gz") if (-e "$file.gz");
+	my $output = qx{yes 2>/dev/null | $bins->\{GZIP\} --keep --best "$file" 2>&1};
+	# Exit code 2 is only a warning (e.g. owner not preserved), the archive is complete
+	if ( ($? != 0 and $? >> 8 != 2) or ! -s "$file.gz" ) {
+		$output =~ s/\s+/ /g;
+		LOGERR "--> Could not archive $file: $output";
+		return 0;
+	}
+	chown $uid, $gid, "$file.gz";
+	chmod $mode & 07777, "$file.gz";
+	return 1;
+}
+
+#############################################################
+# logfile_end - returns the last lines of a logfile (up to 1 MB)
+#############################################################
+
+sub logfile_end
+{
+	my ($file) = @_;
+
+	my $max = 1024*1024;
+	open( my $fh, '<:raw', $file ) or return "";
+	if ( -s $fh > $max ) {
+		seek( $fh, -$max, 2 );
+		<$fh>; # skip the first, incomplete line
+	}
+	local $/;
+	return <$fh> // "";
+}
+
+#############################################################
 # logfiles_cleanup for all logfiles
 #############################################################
 
@@ -189,13 +233,13 @@ sub logfiles_cleanup
 				next;
 			}
 			LOGDEB "--> $file (Size is: " . sprintf("%.1f",(-s "$file")/1000/1000) . " MB) will be GZIP'd.";
-			my ($dev,$ino,$mode,$nlink,$uid,$gid,$rdev,$size,$atime,$mtime,$ctime,$blksize,$blocks) = stat("$file");
-			unlink ("$file.gz") if (-e "$file.gz");
-			qx{yes | $bins->\{GZIP\} --keep --best "$file"};
+			if ( ! archive_logfile($file) ) {
+				# The space is needed, so shrink the log anyway, but keep its end
+				truncate_logfile( $file, "<INFO> Loxberry Log Maintenance could not archive this logfile and kept only its end " . currtime() . "\n" . logfile_end($file) );
+				next;
+			}
 			truncate_logfile( $file, "<INFO> Loxberry Log Maintenance cleaned up logfile " . currtime() );
 			# unlink($file);
-			chown $uid, $gid, "$file\.gz";
-			chmod $mode, "$file\.gz";
 		}	
 
 		LOGDEB "Scanning $_ for LOG-Files >= " . $logdays . " days and GZIP them...";
@@ -215,17 +259,14 @@ sub logfiles_cleanup
 				next;
 			}
 			LOGDEB "--> $file (Age is: " . sprintf("%.1f",(-M "$file")) . " days) will be GZIP'd.";
-			my ($dev,$ino,$mode,$nlink,$uid,$gid,$rdev,$size,$atime,$mtime,$ctime,$blksize,$blocks) = stat("$file");
-			unlink ("$file.gz") if (-e "$file.gz");
-			qx{yes | $bins->\{GZIP\} --keep --best "$file"};
+			# Not archived: keep the log, the next run tries again
+			next if ( ! archive_logfile($file) );
 			# Truncate in place instead of unlink (copytruncate): a daemon
 			# holding the file open keeps writing into its inode - unlink
 			# would not free the space and the daemon would log into the
 			# void. The empty stub is skipped by ->nonempty above, so the
 			# archive is not overwritten by a re-gzip of the stub later.
 			truncate_logfile( $file );
-			chown $uid, $gid, "$file\.gz";
-			chmod $mode, "$file\.gz";
 		}
 
 		LOGDEB "Scanning $_ for GZ-Files >= " . $gzdays . " days and DELETE them...";
@@ -493,6 +534,14 @@ sub logdb_cleanup
 	my @keystodelete;
 	my %logcount;
 	
+	# Several sessions can use the same logfile (fixed filename, e.g. the MQTT
+	# Gateway or a script started by cron). Only obsolete sessions are removed
+	# then, the file stays as long as a remaining session uses it. So the files
+	# are deleted after the loop, when all remaining sessions are known.
+	my %keepfiles;
+	my @oldsessions;
+	my @surplussessions;
+	
 	for my $key (@logs) {
 		#LOGDEB "Processing key $key->{KEY} from $key->{PACKAGE}/$key->{NAME} (file $key->{FILENAME})";
 		
@@ -504,8 +553,10 @@ sub logdb_cleanup
 			next;
 		}
 		
-		next if ($key->{PACKAGE} eq "Plugin Installation");
-		next if ($key->{PACKAGE} eq "LoxBerry Update" and $key->{NAME} eq "update");
+		if ( $key->{PACKAGE} eq "Plugin Installation" or ($key->{PACKAGE} eq "LoxBerry Update" and $key->{NAME} eq "update") ) {
+			$keepfiles{$key->{'FILENAME'}} = 1;
+			next;
+		}
 		
 		# Delete plugin entries older than $max_age (60) days
 
@@ -534,10 +585,8 @@ sub logdb_cleanup
 			if ( defined($endtime_epoch) and $endtime_epoch < (time-$maxage_days*24*60*60) ) {
 				my $startdmy = eval { $starttime_epoch->dmy(".") } // "unknown";
 				my $enddmy = ref($endtime_epoch) ? $endtime_epoch->dmy(".") : scalar localtime($endtime_epoch);
-				LOGINF "Session $key->{PACKAGE}/$key->{NAME} '$key->{'LOGSTARTMESSAGE'}' ($startdmy-$enddmy) too old - deleting file and dbkey";
-				unlink $key->{'FILENAME'} if -e $key->{'FILENAME'};
-				unlink $key->{'FILENAME'} . ".gz" if -e $key->{'FILENAME'} . ".gz";
-				push @keystodelete, $key->{'KEY'};
+				LOGINF "Session $key->{PACKAGE}/$key->{NAME} '$key->{'LOGSTARTMESSAGE'}' ($startdmy-$enddmy) too old - deleting dbkey, and file if no other session uses it";
+				push @oldsessions, $key;
 				next;
 			}
 		# }
@@ -545,6 +594,22 @@ sub logdb_cleanup
 		# Count and delete (more than 24 per package)
 		$logcount{$key->{'PACKAGE'}}{$key->{'NAME'}}++;
 		if ($logcount{$key->{'PACKAGE'}}{$key->{'NAME'}} > 24) {
+			push @surplussessions, $key;
+			next;
+		}
+		
+		$keepfiles{$key->{'FILENAME'}} = 1;
+	}
+	
+	for my $key (@oldsessions) {
+		push @keystodelete, $key->{'KEY'};
+		next if ($keepfiles{$key->{'FILENAME'}});
+		unlink $key->{'FILENAME'} if -e $key->{'FILENAME'};
+		unlink $key->{'FILENAME'} . ".gz" if -e $key->{'FILENAME'} . ".gz";
+	}
+	
+	for my $key (@surplussessions) {
+		if ( !$keepfiles{$key->{'FILENAME'}} and -e $key->{'FILENAME'} ) {
 			LOGDEB "Filename $key->{FILENAME} will be deleted, it is more than 24 in $key->{'PACKAGE'}/$key->{'NAME'}";
 			open( my $fh, '>', $key->{'FILENAME'}); print $fh "<INFO> Loxberry Log Maintenance cleaned up logfile " .  currtime(); close($fh);
 			unlink ($key->{'FILENAME'}) or 
@@ -554,10 +619,9 @@ sub logdb_cleanup
 					next;
 				}
 			};
-			push @keystodelete, $key->{'KEY'};
-			# log_db_delete_logkey($dbh, $key->{'LOGKEY'});
-			next;
 		}
+		push @keystodelete, $key->{'KEY'};
+		# log_db_delete_logkey($dbh, $key->{'LOGKEY'});
 	}
 	
 	LOGINF "Init database for deletion of logkeys";

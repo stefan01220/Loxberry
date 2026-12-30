@@ -49,12 +49,18 @@ my $smtpauth = is_enabled(param('smtpauth')) ? 1 : undef;
 my $smtpuser = param('smtpuser');
 my $smtppass = param('smtppass');
 my $lf = param('lf'); # Linefeed in output
-my $mailbin = `which mailx`;
+my $mailbin = LoxBerry::System::get_binaries()->{MAIL};
 my $result;
 
 if (!$smtpport) {
   $smtpport = "25";
 }
+
+# The values become lines of the configuration and arguments of the mail
+# program. Same rules as check_params() in mailserver.cgi.
+die "Invalid email address\n" if (($email // "") !~ /\A(?![-+])[^\s\x00-\x1f\x7f"(),:;<>\[\]\\@|\/]+\@[A-Za-z0-9._:\[\]\x80-\xff-]+\z/);
+die "Invalid port number\n" if ($smtpport !~ /\A[0-9]{1,5}\z/);
+die "Control characters are not allowed\n" if (grep { defined && /[\x00-\x1f\x7f]/ } $smtpserver, $smtpuser, $smtppass);
 
 print STDERR "SMTPCRYPT: " . $smtpcrypt . "\n";
 
@@ -143,11 +149,22 @@ my $contenttype = 'Content-Type: text/plain; charset="UTF-8"';
 my $message = $SL{'MAILSERVER.TESTMAIL_CONTENT'};
 
 # Send test mail
-$result = qx(echo "$message" | $mailbin -a "$headerfrom" -a "$contenttype" -s "$subject" -v $email 2>&1);
+require IPC::Open3;
+$SIG{PIPE} = 'IGNORE';
+$result = eval {
+  my $pid = IPC::Open3::open3(my $in, my $out, undef, $mailbin, '-a', $headerfrom, '-a', $contenttype, '-s', $subject, '-v', $email);
+  print $in "$message\n";
+  close($in);
+  my $output = do { local $/; <$out> };
+  waitpid($pid, 0);
+  $output;
+} // $@;
 
 # Output
 print "Content-type: text/html; charset=utf-8\n\n";
 
+require HTML::Entities;
+$result = HTML::Entities::encode_entities($result, '<>&"');
 $result =~ s/\n/<br>/g if (!$lf);
 print '<p>' . $SL{'MAILSERVER.MSG_TEST_INTRO'} . '</p>';
 print '<div style="font-size:80%;  font-family: "Lucida Console", "Lucida Sans Typewriter", monaco, "Bitstream Vera Sans Mono", monospace;">';

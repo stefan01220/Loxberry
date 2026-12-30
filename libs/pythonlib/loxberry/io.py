@@ -19,6 +19,7 @@ characters, so they cannot be keyword arguments).
 
 from __future__ import annotations
 
+import atexit
 import json as _json
 import os
 import re
@@ -27,14 +28,17 @@ import time as _time
 import urllib.parse
 
 from . import system
+from .system.core import _split_url_credentials
 
 __version__ = "3.0.0.1"
 
 UDP_DELIMITER = "="
 MEM_SENDALL_SEC = 3600
+MQTT_EXIT_TIMEOUT_SEC = 3   # longest wait for unsent messages at script end
 
 _udpsockets = {}     # {(msnr, udpport): socket}
 _mqtt_client = None   # module-global MQTT client (like Perl $mqtt)
+_mqtt_last = None     # result object of the last published message
 
 
 def _ms(msnr):
@@ -45,25 +49,61 @@ def _ms(msnr):
 # ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------
+def _response_text(resp):
+    """Body of a response as text.
+
+    Without a charset in the header, requests reads text/* as Latin-1, but the
+    Miniserver sends UTF-8: umlauts would be garbled.
+    """
+    if "charset" not in resp.headers.get("Content-Type", "").lower():
+        try:
+            return resp.content.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    return resp.text
+
+
 def mshttp_call(msnr, command):
     """Miniserver REST call. Returns (value, code, raw_response)."""
+    return _mshttp_call(msnr, command)[:3]
+
+
+def _not_connected(exc):
+    """True if a request failed before anything was sent to the Miniserver."""
+    import requests
+    import urllib3
+    if isinstance(exc, (requests.exceptions.ConnectTimeout,
+                        requests.exceptions.SSLError)):
+        return True
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(reason, urllib3.exceptions.NewConnectionError)
+
+
+def _mshttp_call(msnr, command):
+    """Like mshttp_call, with a fourth value: True if the request did not reach
+    the Miniserver (no connection, or HTTP 5xx). After a timeout of the answer
+    it is False, because the Miniserver may have accepted the request."""
     ms = _ms(msnr)
     if ms is None:
-        return (None, 601, None)
-    url = ms["FullURI"] + command
+        return (None, 601, None, True)
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(url, timeout=1, verify=False)
-    except Exception:
-        return (None, None, None)
+    except ImportError:
+        return (None, None, None, True)
+    try:
+        resp = requests.get(url, auth=auth, timeout=1, verify=False)
+    except Exception as exc:
+        return (None, None, None, _not_connected(exc))
     if resp.status_code < 200 or resp.status_code >= 300:
-        return (None, resp.status_code, None)
-    raw = resp.text
+        return (None, resp.status_code, None, resp.status_code >= 500)
+    raw = _response_text(resp)
     mv = re.search(r'value="(.*?)"', raw)
     mc = re.search(r'Code="(.*?)"', raw)
-    return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw)
+    return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw, False)
 
 
 def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
@@ -75,12 +115,13 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
         info.update(code=601, error=1,
                     message="Miniserver %s not found or configuration not finished" % msnr)
         return (None, info)
-    url = ms["FullURI"] + command
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(url, timeout=timeout, verify=bool(ssl_verify_mode))
+        resp = requests.get(url, auth=auth, timeout=timeout, verify=bool(ssl_verify_mode))
     except Exception as exc:
         info.update(code=None, error=1, message="Request failed: %s" % exc)
         return (None, info)
@@ -95,11 +136,12 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
     # error=0 on success (PHP-style bugfix; the Perl master leaves it 1)
     info["error"] = 0
     info["message"] = "Request ok"
-    content = resp.text
+    content = _response_text(resp)
     if filename is not None:
         try:
-            with open(filename, "w", encoding="utf-8") as fh:
-                fh.write(content)
+            # The unchanged bytes: the file may be binary (image, backup)
+            with open(filename, "wb") as fh:
+                fh.write(resp.content)
             info["filename"] = filename
         except OSError as exc:
             info["error"] = 1
@@ -139,17 +181,45 @@ def mshttp_send(msnr, params):
 
     Returns {name: True/None} for multiple, or the single result for one.
     """
+    response, _notreached = _mshttp_send(msnr, params)
+    return _send_result(response)
+
+
+def _send_result(response):
+    """{name: result} for multiple names, or the single result for one."""
+    if len(response) == 1:
+        return next(iter(response.values()))
+    return response
+
+
+def _mshttp_send(msnr, params):
+    """Send the values. Returns (response, notreached): {name: True/None} and
+    the names that did not reach the Miniserver, see _mshttp_call."""
     response = {}
+    notreached = []
     for name, value in params.items():
         esc_n = urllib.parse.quote(str(name), safe="")
         esc_v = urllib.parse.quote(str(value), safe="")
-        _v, code, _raw = mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
+        _v, code, _raw, failed = _mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
         response[name] = True if str(code) == "200" else None
-    if len(params) > 1:
-        return response
-    if len(params) == 1:
-        return response[next(iter(params))]
-    return response
+        if failed:
+            notreached.append(name)
+    return (response, notreached)
+
+
+def _mem_forget(memfile, sent, section=None):
+    """Remove values that were not sent, so that the next call sends them again.
+    Reads the file again: another process may have stored values meanwhile."""
+    from .json import LoxBerryJSON
+    with LoxBerryJSON() as memobj:
+        mem = memobj.open(filename=memfile, lockexclusive=True, locktimeout=5)
+        values = mem.get(section) if mem and section else mem
+        if not values:
+            return
+        for name, value in sent.items():
+            if name in values and str(values[name]) == str(value):
+                del values[name]
+        memobj.write()
 
 
 def mshttp_send_mem(msnr, params):
@@ -190,14 +260,22 @@ def mshttp_send_mem(msnr, params):
 
     newparams = {}
     for name, value in params.items():
-        if str(mem.get(name)) != str(value) or sendall:
+        # "Main" holds the time stamps: an input with this name is always sent
+        if name == "Main":
+            newparams[name] = value
+        elif str(mem.get(name)) != str(value) or sendall:
             newparams[name] = value
             mem[name] = value
 
     memobj.write()
-    if newparams:
-        return mshttp_send(msnr, newparams)
-    return True
+    if not newparams:
+        return True
+
+    response, notreached = _mshttp_send(msnr, newparams)
+    if notreached:
+        # Send these again with the next call, even if the value is unchanged
+        _mem_forget(memfile, {name: newparams[name] for name in notreached})
+    return _send_result(response)
 
 
 # ---------------------------------------------------------------------------
@@ -280,9 +358,14 @@ def msudp_send_mem(msnr, udpport, prefix, params):
             sect[name] = value
 
     memobj.write()
-    if newparams:
-        return msudp_send(msnr, udpport, prefix, newparams)
-    return 1
+    if not newparams:
+        return 1
+
+    result = msudp_send(msnr, udpport, prefix, newparams)
+    if not result:
+        # Not sent: try again with the next call, even if the value is unchanged
+        _mem_forget(memfile, newparams, section)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -368,19 +451,43 @@ def mqtt_connect():
         return None
 
     _mqtt_client = client
+    atexit.register(_mqtt_flush, client)
     return _mqtt_client
+
+
+def _mqtt_flush(client):
+    """Wait at script end until the published messages have left.
+
+    paho sends from a background thread that dies with the script. The answer
+    of the broker to the login has to be read too: closing a connection with
+    unread data resets it, and the broker may drop what it has not read yet.
+    """
+    if _mqtt_last is None:
+        return
+    endtime = _time.monotonic() + MQTT_EXIT_TIMEOUT_SEC
+    try:
+        while _time.monotonic() < endtime:
+            if client.is_connected() and _mqtt_last.is_published():
+                break
+            _time.sleep(0.01)
+    except Exception:
+        pass
 
 
 def mqtt_set(topic, value, retain=False):
     """Publish (or retain) a value to an MQTT topic. Returns the topic or None."""
+    global _mqtt_last
     client = mqtt_connect()
     if client is None:
         return None
     try:
-        client.publish(topic, value, retain=bool(retain))
-        return topic
+        info = client.publish(topic, value, retain=bool(retain))
     except Exception:
         return None
+    if info.rc != 0:
+        return None
+    _mqtt_last = info
+    return topic
 
 
 def mqtt_retain(topic, value):

@@ -139,6 +139,12 @@ sub restart_finder {
 
 # ---- Main -------------------------------------------------------------------
 
+# Disabled in general.json: the Finder would only exit again after every start.
+my $cfg = eval { LoxBerry::JSON->new()->open( filename => "$lbsconfigdir/general.json", readonly => 1 ) };
+if ( $cfg && $cfg->{Mqtt} && is_enabled( $cfg->{Mqtt}->{Finderdisabled} ) ) {
+	exit 0;
+}
+
 # Grace: never restart twice within the grace window. A freshly restarted Finder
 # needs up to 60 s to reconnect and receive the first keepalive — without this
 # guard the next minute's run would kill it again (restart storm).

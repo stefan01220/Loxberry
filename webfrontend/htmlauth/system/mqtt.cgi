@@ -30,7 +30,7 @@ if ($cgi->param("action") && $cgi->param("action") eq "getcfg") {
 		my $cfg = $jsonobj->open(filename => "$lbsconfigdir/general.json", readonly => 1);
 		$resp{Mqtt} = ( $cfg && $cfg->{Mqtt} ) ? $cfg->{Mqtt} : {};
 	}
-	print header(-type => 'application/json', -Cache_Control => 'no-store');
+	print header(-type => 'application/json; charset=utf-8', -Cache_Control => 'no-store');
 	print to_json(\%resp);
 	exit;
 }

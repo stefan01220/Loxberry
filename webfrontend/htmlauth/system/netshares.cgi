@@ -52,7 +52,13 @@ our $param_a="";
 ##########################################################################
 
 # Version of this script
-my $version = "2.0.2.1";
+my $version = "4.0.1.9";
+
+# Additional mount options that can be set for a server. The same list is in
+# system/autofs/auto.smb, which checks the options again before mounting.
+my $mountopt_switches = 'noserverino|serverino|nounix|nobrl|mapchars|nomapchars|mapposix|nomapposix|noperm|seal|hard|soft|nosharesock';
+my $mountopt_values = 'vers=(1\.0|2\.0|2\.1|3|3\.0|3\.02|3\.1\.1)|cache=(strict|loose|none)|sec=(ntlmssp|ntlmsspi|krb5|krb5i|none)|(actimeo|rsize|wsize|echo_interval)=[0-9]{1,10}|iocharset=[a-z0-9_-]{1,32}';
+my $mountoptdir = "$lbhomedir/system/samba/mountoptions";
 
 # my $jsonobj = LoxBerry::System::General->new();
 # our $cfg = $jsonobj->open();
@@ -93,11 +99,17 @@ if ($cgi->param("saveformdata")) {
 	$maintemplate->param("SAVE", 1);
 
 	# Credits
-	my $file=$cgi->param("serverip");
-	my $username=$cgi->param("username");
-	my $password=$cgi->param("password");
+	my $file=$cgi->param("serverip") // "";
+	my $username=$cgi->param("username") // "";
+	my $password=$cgi->param("password") // "";
 	my $type=$cgi->param("type");
-        open(F,">$lbhomedir/system/samba/credentials/$file");
+	$file =~ s/^\s+|\s+$//g;
+	check_server($file, $type, 1);
+	# A line break would add further lines to the file below
+	tr/\r\n//d for ($username, $password);
+        open(F,'>',"$lbhomedir/system/samba/credentials/$file");
+	# Holds a password: only for the user itself
+	chmod 0600, \*F;
         print F <<EOF;
 uid=1001
 gid=1001
@@ -106,17 +118,19 @@ password=$password
 EOF
         close (F);
 
-	qx(ln -f -s /media/$type/$file $lbhomedir/system/storage/$type/$file 2>/dev/null);
+	# Additional mount options
+	my @rejected = save_mountoptions($file, $cgi->param("mountoptions") // "");
+	$maintemplate->param("MOUNTOPTIONS_REJECTED", join(", ", @rejected)) if (@rejected);
+
+	system('ln', '-f', '-s', "/media/$type/$file", "$lbhomedir/system/storage/$type/$file");
 
 	# Check read state
 	qx(sudo /etc/init.d/autofs restart);
-	qx(ls $lbhomedir/system/storage/$type/$file/ 2>/dev/null);
-	if ($? ne 0) {
-		# Some servers semms not to list the shares, so try to list files inside the shares
-		qx(ls $lbhomedir/system/storage/$type/$file/* 2>/dev/null);
-		if ($? ne 0) {
-			$maintemplate->param("WARNING", $SL{'NETSHARES.ADD_WARNING'});
-		}
+	# Without a shell: the name may be one which was saved by an older version
+	if (opendir(my $dh, "$lbhomedir/system/storage/$type/$file/")) {
+		closedir($dh);
+	} else {
+		$maintemplate->param("WARNING", $SL{'NETSHARES.ADD_WARNING'});
 	}
 
 }
@@ -133,18 +147,21 @@ if ($param_a eq "add") {
 # Remove server?
 if ($param_a eq "del") {
 
-	my @fields = split(/\|/, $cgi->param("server"));
-	my $server = $fields[0];
-	my $type = $fields[1];
-	if ($cgi->param("q") ne "y") {
-		$maintemplate->param("SELFURL", "/admin/system/netshares.cgi?a=del&s=$server&t=$type");
-		$maintemplate->param("SERVER", $server);
+	if (($cgi->param("q") // "") ne "y") {
+		my ($server, $type) = ($cgi->param("server") // "") =~ /\A(.*)\|([^|]*)\z/s;
+		check_server($server, $type, 1);
+		require URI::Escape;
+		my $urlserver = URI::Escape::uri_escape($server, "^A-Za-z0-9._~:\x80-\xff-");
+		$maintemplate->param("SELFURL", "/admin/system/netshares.cgi?a=del&s=$urlserver&t=$type");
+		$maintemplate->param("SERVER", astext($server));
 		$maintemplate->param("QUESTION", 1);
 	} else {
 		my $server = $cgi->param("s");
 		my $type = $cgi->param("t");
-		qx(rm -f $lbhomedir/system/storage/$type/$server 2>/dev/null);
-		qx(rm -f $lbhomedir/system/samba/credentials/$server 2>/dev/null);
+		check_server($server, $type, 1);
+		unlink("$lbhomedir/system/storage/$type/$server");
+		unlink("$lbhomedir/system/samba/credentials/$server");
+		save_mountoptions($server, "");
 		$maintemplate->param("DEL", 1);
 	}
 
@@ -192,15 +209,15 @@ if ($param_a eq "debuglog") {
 		if ($netserver->{NETSERVER_TYPE} eq "smb") {
 			LOGINF "Output of 'cat $lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER}':";
 			$log->close;
-			qx ( cat $lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER}  >> $lbhomedir/log/system_tmpfs/netshare_debug.log 2>&1 );
+			log_command('cat', "$lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER}");
 			$log->open;
 			LOGINF "Output of '/etc/auto.smb $netserver->{NETSERVER_SERVER}'";
 			$log->close;
-			qx ( /etc/auto.smb $netserver->{NETSERVER_SERVER} >> $lbhomedir/log/system_tmpfs/netshare_debug.log 2>&1 );
+			log_command('/etc/auto.smb', $netserver->{NETSERVER_SERVER});
 			$log->open;
 			LOGINF "Output of 'smbclient -A $lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER} -gL $netserver->{NETSERVER_SERVER} --debuglevel=10':";
 			$log->close;
-			qx ( smbclient -A $lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER} -gL $netserver->{NETSERVER_SERVER} --debuglevel=10 >> $lbhomedir/log/system_tmpfs/netshare_debug.log 2>&1 );
+			log_command('smbclient', '-A', "$lbhomedir/system/samba/credentials/$netserver->{NETSERVER_SERVER}", '-gL', $netserver->{NETSERVER_SERVER}, '--debuglevel=10');
 			$log->open;
 		}
 	}
@@ -213,6 +230,7 @@ if ( !$param_a && !$cgi->param("saveformdata") ) {
 	# Get all Network shares
 	my @netshares = LoxBerry::Storage::get_netshares(0, 1);
 	my @netservers = LoxBerry::Storage::get_netservers();
+	$_->{NETSERVER_MOUNTOPTIONS} = read_mountoptions($_->{NETSERVER_SERVER}) foreach (@netservers);
 	if (-e "$lbhomedir/log/system_tmpfs/netshare_debug.log" ) {
 		$maintemplate->param("DEBUGLOGEXISTS", 1);
 	}
@@ -225,15 +243,16 @@ if ( !$param_a && !$cgi->param("saveformdata") ) {
 			$share->{NETSHARE_DIALECT} = $smbvers{$share->{NETSHARE_SERVER}};
 			next;
 		}
-		my ($exitcode, $output) = execute( "smbclient -L '$share->{NETSHARE_SERVER}' -d 4 -N 2>&1" );
+		my $output = capture('smbclient', '-L', $share->{NETSHARE_SERVER}, '-d', '4', '-N');
 		$output =~ /negotiated dialect\[(\w*?)\]/;
 		$share->{NETSHARE_DIALECT} = $1 if($1);
 		$smbvers{$share->{NETSHARE_SERVER}} = $1;
 	}
 	
 	$maintemplate->param("FORM", 1);
-	$maintemplate->param("NETSHARES", \@netshares);
-	$maintemplate->param("NETSERVERS", \@netservers);
+	# Names are shown as text
+	$maintemplate->param("NETSHARES", [ map { my %row = %$_; $row{$_} = astext($row{$_}) for qw(NETSHARE_SERVER NETSHARE_SHARENAME); \%row } @netshares ]);
+	$maintemplate->param("NETSERVERS", [ map { my %row = %$_; $row{$_} = astext($row{$_}) for qw(NETSERVER_SERVER NETSERVER_USERNAME); \%row } @netservers ]);
 
 }
 
@@ -244,3 +263,125 @@ undef $maintemplate;
 LoxBerry::Web::lbfooter();
 
 exit;
+
+##########################################################################
+# Additional mount options of a server
+##########################################################################
+
+# File with the options (one line, separated by commas), undef if the server
+# name cannot be used as a file name
+sub mountoptions_file
+{
+	my ($server) = @_;
+	return undef if (!defined $server || $server !~ /\A[A-Za-z0-9_:\x80-\xff][A-Za-z0-9._:%\x80-\xff-]*\z/);
+	return "$mountoptdir/$server";
+}
+
+# Returns the allowed and the rejected options as two array references
+sub check_mountoptions
+{
+	my ($options) = @_;
+	my (@allowed, @rejected, %seen);
+	foreach my $option (grep { $_ ne "" } split(/[\s,]+/, $options)) {
+		next if ($seen{lc($option)}++);
+		if (lc($option) =~ /\A(?:$mountopt_switches|$mountopt_values)\z/) {
+			push(@allowed, lc($option));
+		} else {
+			push(@rejected, $option);
+		}
+	}
+	return (\@allowed, \@rejected);
+}
+
+sub read_mountoptions
+{
+	my $file = mountoptions_file(shift);
+	return "" if (!$file || !-e $file);
+	open(my $fh, "<", $file) or return "";
+	my $line = <$fh> // "";
+	close($fh);
+	my ($allowed) = check_mountoptions($line);
+	return join(", ", @$allowed);
+}
+
+# Saves the allowed options, without options the file is removed.
+# Returns the options that were not saved.
+sub save_mountoptions
+{
+	my ($server, $options) = @_;
+	my ($allowed, $rejected) = check_mountoptions($options);
+	my $file = mountoptions_file($server);
+	return (@$allowed, @$rejected) if (!$file);
+	unlink($file);
+	return @$rejected if (!@$allowed);
+	mkdir($mountoptdir) if (!-d $mountoptdir);
+	my $fh;
+	if (!open($fh, ">", $file) || !print($fh join(",", @$allowed) . "\n") || !close($fh)) {
+		print STDERR "Cannot write $file: $!\n";
+		return (@$allowed, @$rejected);
+	}
+	return @$rejected;
+}
+
+##########################################################################
+# Server name and share type become part of file names. New entries: host
+# names (also with umlauts) and IP addresses (also IPv6 with zone). An entry
+# which exists already (saved by an older version) may have any name, so that
+# it can be saved again and removed - it never reaches a shell.
+##########################################################################
+
+sub check_server
+{
+	my ($server, $type, $existing_ok) = @_;
+
+	return if (defined $server && $server =~ /\A[A-Za-z0-9_:\x80-\xff][A-Za-z0-9._:%\x80-\xff-]*\z/
+		&& defined $type && $type =~ /\A[A-Za-z0-9_-]+\z/);
+
+	return if ($existing_ok && defined $server && defined $type && $type =~ /\A(?:smb|nfs)\z/
+		&& $server !~ m{\A\.{0,2}\z|[/\0]} && -l "$lbhomedir/system/storage/$type/$server");
+
+	my $errtemplate = HTML::Template->new(
+		filename => "$lbstemplatedir/error.html",
+		global_vars => 1,
+		loop_context_vars => 1,
+		die_on_bad_params=> 0,
+		%htmltemplate_options,
+	);
+	LoxBerry::System::readlanguage($errtemplate);
+	$errtemplate->param("ERROR", $SL{'NETSHARES.MSG_VAL_INVALID_IP'});
+	print $errtemplate->output();
+	LoxBerry::Web::lbfooter();
+	exit;
+}
+
+sub astext
+{
+	my ($value) = @_;
+	require HTML::Entities;
+	return HTML::Entities::encode_entities($value // "", '<>&"\'');
+}
+
+# Output (with errors) of a command given as a list
+sub capture
+{
+	my @command = @_;
+	my $pid = open(my $fh, '-|') // return "";
+	if (!$pid) {
+		open(STDERR, '>&', \*STDOUT);
+		exec { $command[0] } @command;
+		require POSIX;
+		POSIX::_exit(127);
+	}
+	local $/;
+	my $output = <$fh>;
+	close($fh);
+	return $output // "";
+}
+
+sub log_command
+{
+	my $output = capture(@_);
+	open(my $fh, '>>', "$lbhomedir/log/system_tmpfs/netshare_debug.log") or return;
+	print $fh $output;
+	close($fh);
+}

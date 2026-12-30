@@ -74,23 +74,11 @@ open(my $fh, '>>', "$lbslogdir/watchdogdata.log");
 			# $output = "10003";
 			# $output = "5";
 	
-			my $byte1 = length($output)>0 ? substr( $output, -2 ) : 0 ;
-			my $byte2 = length($output)>=3 ? substr( $output, -4, 2 ) : 0;
-			my $byte3 = length($output)>=5 ? substr( $output, -6, 2 ) : 0;
+			# The kernel writes this value in hexadecimal digits without 0x
+			my $throttled = hex($output);
 
-			# print STDERR "Byte3 | Byte2 | Byte1\n";
-			# print STDERR "  $byte3  |  $byte2  |  $byte1\n";
-	
-			my @bits;
 			# See https://github.com/LoxBerry-Project/Loxberry/issues/952
-			$bits[0] = ($byte1 >> 0) & 0x01;
-			$bits[1] = ($byte1 >> 1) & 0x01;
-			$bits[2] = ($byte1 >> 2) & 0x01;
-			$bits[3] = ($byte1 >> 3) & 0x01;
-			$bits[16] = ($byte3 >> 0) & 0x01;
-			$bits[17] = ($byte3 >> 1) & 0x01;
-			$bits[18] = ($byte3 >> 2) & 0x01;
-			$bits[19] = ($byte3 >> 3) & 0x01;
+			my @bits = map { ($throttled >> $_) & 0x01 } (0 .. 19);
 		
 			if($bits[0]) {
 				$message .="(0) Under-voltage detected. ";

@@ -22,7 +22,7 @@
 	
 	
 	// Read params
-	$params = array();
+	$newvalue = null;
 	$inputParams = explode(" ", $data);
 	foreach( $inputParams as $key => $param ) {
 		@list( $option, $val ) = explode( ":", $param, 2);
@@ -46,11 +46,9 @@
 
 	$calc = new CALCULATIONS( $topic );
 	if( isset($base) && isset($range) ) {
-		error_log("ranging called");
 		$calc->ranging( $range, $base );
 	}
 	if( !is_null($newvalue) ) {
-		error_log("set called");
 		$calc->set( $newvalue );
 	}
 	$calc->get();
@@ -82,6 +80,7 @@ class CALCULATIONS
 	public $currenttime;
 	public $range_time;
 	public $range_count;
+	public $range_base;
 	
 	public function __construct($topic)
 	{
@@ -97,7 +96,17 @@ class CALCULATIONS
 		}
 		// $this->store = new LBJSON($this->datastorefile);
 		$this->store = json_decode( file_get_contents( $this->datastorefile ) );
-		
+		// Start over if the file is empty or damaged
+		if( !is_object( $this->store ) ) {
+			$this->store = new StdClass();
+		}
+		if( !isset( $this->store->dataset ) ) {
+			$this->store->dataset = array();
+		}
+		// Values that are no numbers cannot be calculated (PHP 8 stops with an error)
+		$this->store->dataset = array_values( array_filter( $this->store->dataset, function( $element ) {
+			return isset( $element->value ) && is_numeric( $element->value );
+		} ) );
 
 		$this->range_count = isset( $this->store->Settings->range_count ) ? $this->store->Settings->range_count : null;
 		$this->range_time = isset( $this->store->Settings->range_time ) ? $this->store->Settings->range_time : null;
@@ -111,35 +120,34 @@ class CALCULATIONS
 
 	public function set( $value ) 
 	{
+		if( !is_numeric( $value ) ) {
+			error_log("moving_minmaxavg: '$value' is not a number, value ignored");
+			return;
+		}
 		$newdataset = new StdClass();
 		$newdataset->value = $value;
 		$newdataset->timestamp = time();
 		
-		@error_log("set elements before: " . count($this->store->dataset));
 		$this->store->dataset[] = $newdataset;
-		@error_log("set elements after : " . count($this->store->dataset));
-		
 	}
 	
 	public function get() 
 	{
 		$outofrange=0;
+		$elements_to_splice = 0;
 		// Delete obsolete entries
-		error_log("get elements before : " . count($this->store->dataset) . " Range count: " . $this->range_count);
-		
 		if( $this->range_base == 'count' ) {
 			$count = count( $this->store->dataset );
 			$elements_to_splice = $count - $this->range_count;
 		}
 		elseif ( $this->range_base == 'time' ) {
-			$elements_to_splice = 0;
 			foreach( $this->store->dataset as $index => $element ) {
 				if( $element->timestamp < time()-$this->range_time ) {
 					$elements_to_splice++;
 				}
 			}
 			// Special handling: if the latest element is also out of time range, keep it anyway 
-			if( $elements_to_splice == count( $this->store->dataset ) ) {
+			if( $elements_to_splice > 0 && $elements_to_splice == count( $this->store->dataset ) ) {
 				$elements_to_splice--;
 				$outofrange = 1;
 			}
@@ -162,7 +170,6 @@ class CALCULATIONS
 		$first_timestamp = null;
 		
 		foreach( $this->store->dataset as $index => $element ) {
-			error_log("Dataset Index $index: " . $element->value);
 			$count++;
 			if( $this->range_base == 'time' ) {
 				if( $count > 1 ) {
@@ -178,19 +185,20 @@ class CALCULATIONS
 			
 			
 			$sum += $element->value;
-			$max = empty($max) || ($element->value > $max) ? $element->value : $max;
-			$min = empty($min) || ($element->value < $min) ? $element->value : $min;
+			$max = is_null($max) || ($element->value > $max) ? $element->value : $max;
+			$min = is_null($min) || ($element->value < $min) ? $element->value : $min;
 		}
 
 
-		if( $this->range_base == 'count' ) {
-			error_log('get calculate count average');
+		if( $count == 0 ) {
+			// Nothing stored yet, avg stays null
+		}
+		elseif( $this->range_base == 'count' ) {
 			$avg = $sum/$count;
 		} 
 		elseif ( $this->range_base == 'time' ) {
 			$timesum += $last_val * (time()-$last_timestamp);
 			$timediff = time()-$first_timestamp;
-			error_log("avg Timediff: $timediff $timesum");
 			$avg = $timediff != 0 ? $timesum/$timediff : $last_val;
 		
 		}
@@ -276,7 +284,7 @@ class CALCULATIONS
 				$calcbase = 60*60*24*7;
 				break;
 			case 'M':
-				$calcbase = 60*60*24*7*30;
+				$calcbase = 60*60*24*30;
 				break;
 			case 'Y':
 				$calcbase = 60*60*24*365;

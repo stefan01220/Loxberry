@@ -26,7 +26,7 @@
            }
     			case ("404"):
            {
-							echo "Die Adresse ".$_SERVER["REDIRECT_URL"]." gibt es hier leider nicht.";
+							echo "Die Adresse ".htmlspecialchars($_SERVER["REDIRECT_URL"], ENT_QUOTES | ENT_SUBSTITUTE, "UTF-8")." gibt es hier leider nicht.";
               break;
            }
     			case ("405"):

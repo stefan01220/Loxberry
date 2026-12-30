@@ -9,11 +9,14 @@ LoxBerry specific (/proc, /var/lock, df, sudo credentialshandler).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
+import select
 import shlex
 import subprocess
+import sys
 import time
 
 from . import core
@@ -285,9 +288,41 @@ def diskspaceinfo(folder=None):
 
 # ---------------------------------------------------------------------------
 # check_securepin  (System.pm lines 1139-1223)
-# Returns None if the PIN is correct, or an error code (1 = wrong, 3 = locked).
+# Returns None if the PIN is correct, or an error code (1 = wrong, 3 = locked or busy).
 # ---------------------------------------------------------------------------
 def check_securepin(securepin):
+    # PIN checks are processed in turn (lock shared by the Perl, PHP and Python
+    # versions). A check which cannot start in time returns "locked".
+    try:
+        pinlock = os.open("%s/log/system_tmpfs" % core.lbhomedir, os.O_RDONLY)
+    except OSError:
+        return _check_securepin(securepin, lambda: None)
+
+    released = []
+
+    def release():
+        if not released:
+            released.append(True)
+            os.close(pinlock)
+
+    try:
+        until = time.monotonic() + 20
+        while True:
+            try:
+                fcntl.flock(pinlock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    print("SecurePIN check is busy, please try again later",
+                          file=sys.stderr)
+                    return 3
+                select.select([], [], [], 0.1)
+        return _check_securepin(securepin, release)
+    finally:
+        release()
+
+
+def _check_securepin(securepin, release):
     pinerror_file = "%s/log/system_tmpfs/securepin.errors" % core.lbhomedir
 
     if os.path.exists(pinerror_file):
@@ -300,6 +335,7 @@ def check_securepin(securepin):
                 pinerr = {}
         if pinerr.get("locked"):
             if time.time() < (pinerr["locked"] + 5 * 60):
+                release()
                 time.sleep(3)
                 return 3
             else:
@@ -338,9 +374,13 @@ def check_securepin(securepin):
     pinerr["failure_count"] += 1
     if not pinerr.get("failure_time"):
         pinerr["failure_time"] = int(time.time())
+    result = 1
     if pinerr["failure_count"] > 5:
         pinerr["locked"] = int(time.time())
-        core.write_file(pinerror_file, json.dumps(pinerr))
-        return 3
-    core.write_file(pinerror_file, json.dumps(pinerr))
-    return 1
+        result = 3
+    content = json.dumps(pinerr)
+    core.write_file(pinerror_file, content)
+    # Check that the counter was written
+    if core.read_file(pinerror_file) != content:
+        time.sleep(10)
+    return result

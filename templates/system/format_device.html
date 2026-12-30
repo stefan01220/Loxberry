@@ -92,7 +92,7 @@ function checkSecurePIN() {
 		if( data.response && data.response != "" ) {
 			$("#securepin_block").css( 'display', 'block');
 			$("#main_form").css( 'display', 'none');
-			$("#check_hint").attr("style", "color:red").html('<TMPL_VAR SECUREPIN.ERROR_WRONG>');
+			$("#check_hint").attr("style", "color:red").html(data.response == 3 ? '<TMPL_VAR SECUREPIN.ERROR_LOCKED>' : '<TMPL_VAR SECUREPIN.ERROR_WRONG>');
 			return;
 		}
 		

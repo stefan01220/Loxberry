@@ -131,23 +131,35 @@ sub mshttp_send
 		Carp::croak "mshttp_send: Illegal parameter list has odd number of values\n" . join("\n", @_) . "\n";
 	}
 	
-	require URI::Escape;
-	
 	my @params = @_;
+	my ($response) = _mshttp_send($msnr, @params);
+	return %$response if (@params > 2);
+	return $response->{$params[0]} if (@params == 2);
+}
+
+# Internal: sends the values and returns
+#  - hashref name => 1 (ok) or undef (failed)
+#  - arrayref with the names that did not reach the Miniserver, see _mshttp_call
+sub _mshttp_send
+{
+	my ($msnr, @params) = @_;
 	my %response;
+	my @notreached;
+	
+	require URI::Escape;
 	
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
 		print STDERR "Param: $params[$pidx] is $params[$pidx+1]\n" if ($DEBUG);
-		my ($respvalue, $respcode) = mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
+		my ($respvalue, $respcode, $rawdata, $notreached) = _mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
 		print STDERR "respvalue: $respvalue | respcode: $respcode\n" if ($DEBUG);
 		if($respcode == 200) {
 			$response{$params[$pidx]} = 1;
 		} else {
 			$response{$params[$pidx]} = undef;
+			push(@notreached, $params[$pidx]) if ($notreached);
 		}
 	}
-	return %response if (@params > 2);
-	return $response{$params[0]} if (@params == 2);
+	return (\%response, \@notreached);
 }
 
 sub mshttp_send_mem
@@ -217,17 +229,22 @@ sub mshttp_send_mem
 
 	# Build new delta parameter list
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
-			
-		if ($memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
+		# "Main" holds the time stamps: an input with this name is always sent
+		my $ismain = $params[$pidx] eq 'Main';
+		if ($ismain or ! exists $memhash->{$params[$pidx]} or $memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
 			push(@newparams, $params[$pidx], $params[$pidx+1]);
-			$memhash->{$params[$pidx]} = $params[$pidx+1];
+			$memhash->{$params[$pidx]} = $params[$pidx+1] if (! $ismain);
 		}	
 	}
 	
 	$mem_sendall = 0;
 	
 	if (@newparams) {
-		return mshttp_send($msnr, @newparams);
+		my ($response, $notreached) = _mshttp_send($msnr, @newparams);
+		# Send these again with the next call, even if the value is unchanged
+		delete $memhash->{$_} for (grep { $_ ne 'Main' } @$notreached);
+		return %$response if (@newparams > 2);
+		return $response->{$newparams[0]};
 	} else {
 		return 1;
 	}
@@ -280,6 +297,15 @@ sub mshttp_get
 #####################################################
 sub mshttp_call
 {
+	my ($value, $code, $resp) = _mshttp_call(@_);
+	return ($value, $code, $resp);
+}
+
+# Internal: like mshttp_call, with a fourth value: 1 if the request did not
+# reach the Miniserver (no connection, or HTTP 5xx). After a timeout of the
+# answer it is not set, because the Miniserver may have accepted the request.
+sub _mshttp_call
+{
 	require LWP::UserAgent;
 	require Encode;
 		
@@ -288,7 +314,7 @@ sub mshttp_call
 	my %ms = LoxBerry::System::get_miniservers();
 	if (! %ms{$msnr}) {
 		print STDERR "Miniserver $msnr not found or configuration not finished\n";
-		return (undef, 601, undef);
+		return (undef, 601, undef, 1);
 	}
 	
 	my $FullURI = $ms{$msnr}{FullURI};
@@ -301,7 +327,10 @@ sub mshttp_call
 	# If the request completely fails
 	if ($response->is_error) {
 		print STDERR "mshttp_call: $url FAILED - Error " . $response->status_line . "\n" if ($DEBUG);
-		return (undef, $response->code, undef);
+		# LWP reports its own errors as 500 too
+		my $internal = ($response->header('Client-Warning') // '') eq 'Internal response';
+		my $notreached = $internal ? $response->message =~ /^Can't connect/ : $response->code >= 500;
+		return (undef, $response->code, undef, $notreached ? 1 : 0);
 	}
 	#require Data::Dumper;
 	# print STDERR Data::Dumper::Dumper ($response);
@@ -315,7 +344,7 @@ sub mshttp_call
 	
 	print STDERR "mshttp_call: Response Code $code Value $value Full: $resp\n" if($DEBUG);
 	
-	return ($value, $code, $resp);
+	return ($value, $code, $resp, 0);
 	
 }
 
@@ -565,7 +594,7 @@ sub msudp_send_mem
 	# Build new delta parameter list
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
 			
-		if ($memhash->{$prefixsection}->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
+		if (! exists $memhash->{$prefixsection}->{$params[$pidx]} or $memhash->{$prefixsection}->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
 			push(@newparams, $params[$pidx], $params[$pidx+1]);
 			$memhash->{$prefixsection}->{$params[$pidx]} = $params[$pidx+1];
 		}	
@@ -574,7 +603,13 @@ sub msudp_send_mem
 	$mem_sendall = 0;
 	
 	if (@newparams) {
-		return msudp_send($msnr, $udpport, $prefix, @newparams);
+		my $udpres = msudp_send($msnr, $udpport, $prefix, @newparams);
+		if (! $udpres) {
+			# Not sent: try again with the next call, even if the value is unchanged
+			my %failed = @newparams;
+			delete $memhash->{$prefixsection}->{$_} for (keys %failed);
+		}
+		return $udpres;
 	} else {
 		return 1;
 	}

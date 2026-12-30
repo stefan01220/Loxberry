@@ -366,7 +366,7 @@ function checkSecurePIN() {
 			switch (data.error) {
 				case 1: data.message = '<TMPL_VAR SECUREPIN.ERROR_WRONG>'; break;
 				case 2: data.message = '<TMPL_VAR SECUREPIN.ERROR_WRONG>'; break;
-				case 3: data.message = '<TMPL_VAR SECUREPIN.ERROR_WRONG>'; break; 
+				case 3: data.message = '<TMPL_VAR SECUREPIN.ERROR_LOCKED>'; break; 
 			}
 			
 			$("#check_hint").attr("style", "color:red").html(data.message);

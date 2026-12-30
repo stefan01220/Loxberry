@@ -21,7 +21,7 @@ from . import system
 
 __version__ = "3.0.0.1"
 
-_netshares_cache = None
+_netshares_cache = {}  # all shares (False), writable shares only (True)
 
 
 def _storage_root():
@@ -53,9 +53,11 @@ def _rw_state(path):
 
 def get_netshares(readwriteonly=False, forcereload=False):
     """Return a list of network share dicts (keys prefixed NETSHARE_)."""
-    global _netshares_cache
-    if _netshares_cache is not None and not forcereload:
-        return _netshares_cache
+    cachekey = bool(readwriteonly)
+    if forcereload:
+        _netshares_cache.clear()
+    if cachekey in _netshares_cache:
+        return _netshares_cache[cachekey]
 
     root = _storage_root()
     sharetypes = _listdir(root)
@@ -97,7 +99,7 @@ def get_netshares(readwriteonly=False, forcereload=False):
                     "NETSHARE_SIZE_HR": system.bytes_humanreadable(info.get("size") or 0, "k"),
                     "NETSHARE_USEDPERCENT": info.get("usedpercent"),
                 })
-    _netshares_cache = netshares
+    _netshares_cache[cachekey] = netshares
     return netshares
 
 

@@ -69,6 +69,11 @@ if( $q->{action} eq "saveconfig" ) {
 	$cfg->{'Backup'}->{'Storagepath'} = $q->{'storagepath'};
 	$cfg->{'Backup'}->{'Compression'} = $q->{'compression'};
 	$cfg->{'Backup'}->{'Keep_archives'} = $q->{'archive'};
+	# Folders to leave out, one per line (#1746)
+	if (defined $q->{'exclude'}) {
+		my @exclude = grep { $_ ne "" } map { s/^\s+|\s+$//gr } split(/\n/, $q->{'exclude'});
+		$cfg->{'Backup'}->{'Exclude'} = \@exclude;
+	}
 	$cfg->{'Backup'}->{'Schedule'}->{'Active'} = $q->{'scheduleactive'};
 	$cfg->{'Backup'}->{'Schedule'}->{'Repeat'} = $q->{'repeat'};
 	$cfg->{'Backup'}->{'Schedule'}->{'Time'} = $q->{'timef'};

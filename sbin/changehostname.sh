@@ -53,7 +53,14 @@ hostnamectl --no-ask-password set-hostname $new
 #############################################
 
 cp -p -n -T /etc/hosts /etc/original.hosts
-sed -i "/$old.*$/d" /etc/hosts
+# Only remove entries for exactly the old name, "loxberry" must not remove
+# "loxberry-test". The loopback lines only lose the name.
+if [ -n "$old" ] && [ "$old" != "localhost" ]; then
+	oldre=${old//./\\.}
+	sed -i -E \
+		-e "/^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]]/{s/^([^#]*)[[:space:]]+$oldre([[:space:]#]|\$)/\1\2/I;b}" \
+		-e "/^[^#]*[[:space:]]$oldre([[:space:]#]|\$)/Id" /etc/hosts
+fi
 sed -i '/127\.0\.1\.1.*$/d' /etc/hosts
 
 #############################################

@@ -6,11 +6,11 @@ use Exporter 'import';
 use IPC::Open3;
 use Symbol qw(gensym);
 
-our @EXPORT_OK = qw(download_plugin_archive);
-our $VERSION = '1.01';
+our @EXPORT_OK = qw(download_plugin_archive curl_tls_options);
+our $VERSION = '1.02';
 
 my %curl_errors = (
-	1 => 'The URL uses a protocol that this curl installation does not support. Check the download URL.',
+	1 => 'The URL uses a protocol that this curl installation does not support, or an https address was redirected to http. Check the download URL.',
 	3 => 'The download URL is malformed. Check that the complete archive URL was entered correctly.',
 	5 => 'The proxy hostname could not be resolved. Check the proxy and DNS settings.',
 	6 => 'The server hostname could not be resolved. Check the URL, DNS settings and network connection.',
@@ -32,6 +32,13 @@ my %curl_errors = (
 	92 => 'An HTTP/2 stream error interrupted the download. Check the server or proxy and retry.',
 );
 
+# Certificates are always verified. A download that starts with https must not
+# be redirected to an unencrypted address either.
+sub curl_tls_options {
+	my ($url) = @_;
+	return ($url // '') =~ m{\A\s*https://}i ? ('--proto-redir', '=https') : ();
+}
+
 sub download_plugin_archive {
 	my ($curl, $url, $destination) = @_;
 	my $partial = "$destination.part";
@@ -42,7 +49,7 @@ sub download_plugin_archive {
 	# Capture diagnostics, not the archive, and never pass the URL through a shell.
 	eval {
 		$pid = open3($input, $output, $output,
-			$curl, '-q', '-fsSLk',
+			$curl, '-q', '-fsSL', curl_tls_options($url),
 			'--connect-timeout', '20', '--max-time', '1800',
 			'--speed-limit', '1024', '--speed-time', '60',
 			'--retry', '2', '-o', $partial, '--', $url);
@@ -94,7 +101,15 @@ download_plugin_archive($curl, $url, $destination) returns (success, error).
 Archives are streamed to a .part file and renamed only after curl succeeds.
 Each attempt allows 30 minutes, with a 20-second connection timeout and a
 60-second low-speed timeout below 1 KiB/s. Transient failures are retried twice.
-TLS verification remains disabled for compatibility with existing downloads.
+TLS certificates are verified, because the archive is installed with root
+permissions, for automatic updates without any user interaction. A download from
+an https URL is not redirected to http. Plain http URLs still work, but nothing
+protects them against manipulation. If a server has an invalid certificate, the
+archive can be downloaded in the browser and installed by file upload.
+
+curl_tls_options($url) returns the curl options for this rule, for callers that
+run curl on their own (release.cfg in sbin/pluginsupdate.pl, AppStore catalog).
+
 Callers must log errors and must not start installation after a failed download.
 Common curl exit codes include an English explanation and troubleshooting hints
 alongside the original diagnostic. These hints describe possible causes, not a

@@ -49,12 +49,13 @@ error_log("Reply from JsonRpc Server: $reply");
 if(!empty($fromstdout) && isset($reply)) {
 	// error_log("STDOUT not empty: $fromstdout");
 	$jsondata = json_decode($reply);
-	// error_log("id: ".$jsondata[0]->id);
 	// error_log(var_export($jsondata, true));
 	// var_dump($jsondata);
-	if($jsondata[0]->result == null ) {
-		$jsondata[0]->result = $fromstdout;
-		$reply = json_encode($jsondata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK );
+	// A batch request is answered with an array, a single request with one object
+	$response = is_array($jsondata) ? $jsondata[0] : $jsondata;
+	if(!isset($response->error) && $response->result == null ) {
+		$response->result = $fromstdout;
+		$reply = json_encode($jsondata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
 		// error_log("New json data: $reply");
 	}
 }

@@ -21,25 +21,17 @@ case "$1" in
 
 	# Remove old mountpoints from AutoFS and USB automount (in case they were not
 	# unmounted correctly and di not exist anymore)
+	# Only empty folders are removed: a folder that is not mounted but holds
+	# files contains data written to the SD card while the drive was missing,
+	# so it is kept and reported instead of being deleted.
 	echo "Cleaning old mount points...."
-	for folder in /media/usb/*
+	for folder in /media/usb/* /media/smb/*
 	do
-		if [ -d ${folder} ]
+		[ -d "${folder}" ] || continue
+		mountpoint -q "${folder}" && continue
+		if ! rmdir "${folder}" > /dev/null 2>&1
 		then
-			if  ! mount | grep -q ${folder}
-			then
-				rm -r ${folder} > /dev/null 2>&1
-			fi
-		fi
-	done
-	for folder in /media/smb/*
-	do
-		if [ -d ${folder} ]
-		then
-			if  ! mount | grep -q ${folder}
-			then
-				rm -r ${folder} > /dev/null 2>&1
-			fi
+			echo "Keeping ${folder}: it is not mounted, but not empty."
 		fi
 	done
 

@@ -117,6 +117,7 @@ class LBSystem
 	public static $LBSYSTEMVERSION = "4.0.0.14";
 	public static $lang=NULL;
 	private static $SL=NULL;
+	private static $generaljson=NULL;
 		
 	///////////////////////////////////////////////////////////////////
 	// Get the selected country from general.json
@@ -141,13 +142,13 @@ class LBSystem
 			return LBSystem::$lang; }
 		
 		// error_log("Will detect language");
-		if (isset($_GET["lang"])) {
+		if (!empty($_GET["lang"])) {
 			LBSystem::$lang = substr($_GET["lang"], 0, 2);
 			// error_log("Language " . LBSystem::$lang . " detected from Query string");
 			return LBSystem::$lang;
 		}
-		if (isset($_POST["lang"])) {
-			LBSystem::$lang = substr($_GET["lang"], 0, 2);
+		if (!empty($_POST["lang"])) {
+			LBSystem::$lang = substr($_POST["lang"], 0, 2);
 			// error_log("Language " . LBSystem::$lang . " detected from post data");
 			return LBSystem::$lang;
 		}
@@ -714,34 +715,42 @@ public static function plugindb_changed_time()
 		global $webserverport;
 		global $clouddnsaddress;
 		
-		if(isset($cfgwasread)) { return; }
+		if(isset($cfgwasread) && isset(self::$generaljson)) { return; }
 	
 		# print ("READ miniservers FROM DISK\n");
 		
-		$cfg = json_decode( file_get_contents( LBHOMEDIR . "/config/system/general.json"), FALSE);
-		if ( $cfg == NULL ) {
+		$generaljson = json_decode( file_get_contents( LBHOMEDIR . "/config/system/general.json"), FALSE);
+		if ( $generaljson == NULL ) {
 			error_log( "loxberry_system.php: Cannot read general.json: " . json_last_error_msg () . " (" . json_last_error() . ")");
 			throw new Exception("Cannot read general.json: " . json_last_error_msg () . " (" . json_last_error() . ")");
 			exit(1);
 		}
 		$cfgwasread = 1;
 		
+		# Plugins also use the name $cfg for their own configuration. Therefore the
+		# libraries only use the private copy (see generaljson()). The global $cfg is
+		# still set for plugins reading it, but never replaces a plugin's own $cfg.
+		if ( !isset($cfg) || $cfg === self::$generaljson ) {
+			$cfg = $generaljson;
+		}
+		self::$generaljson = $generaljson;
+		
 		# Get CloudDNS and Timezones, System language
-		$clouddnsaddress = $cfg->Base->Clouddnsuri or error_log("LoxBerry System Warning: Base.Clouddnsuri not defined.");
-		$lbtimezone	= $cfg->Timeserver->Timezone or error_log("LoxBerry System Warning: Timeserver.Timezone not defined.");
-		$lbversion = $cfg->Base->Version or error_log("LoxBerry System Warning: Base.Version not defined.");
-		$lbfriendlyname = isset($cfg->Network->Friendlyname) ? $cfg->Network->Friendlyname : NULL;
-		$webserverport = isset($cfg->Webserver->Port) ? $cfg->Webserver->Port : NULL;
-		$lblang = isset($cfg->Base->Lang) ? $cfg->Base->Lang : NULL;
-		$lbcountry = isset($cfg->Base->Country) && $cfg->Base->Country != 'undef' ? $cfg->Base->Country : NULL;
+		$clouddnsaddress = $generaljson->Base->Clouddnsuri or error_log("LoxBerry System Warning: Base.Clouddnsuri not defined.");
+		$lbtimezone	= $generaljson->Timeserver->Timezone or error_log("LoxBerry System Warning: Timeserver.Timezone not defined.");
+		$lbversion = $generaljson->Base->Version or error_log("LoxBerry System Warning: Base.Version not defined.");
+		$lbfriendlyname = isset($generaljson->Network->Friendlyname) ? $generaljson->Network->Friendlyname : NULL;
+		$webserverport = isset($generaljson->Webserver->Port) ? $generaljson->Webserver->Port : NULL;
+		$lblang = isset($generaljson->Base->Lang) ? $generaljson->Base->Lang : NULL;
+		$lbcountry = isset($generaljson->Base->Country) && $generaljson->Base->Country != 'undef' ? $generaljson->Base->Country : NULL;
 		
 		# If no miniservers are defined, return NULL
-		$miniservercount = count( get_object_vars($cfg->Miniserver) );
+		$miniservercount = count( get_object_vars($generaljson->Miniserver) );
 		if (!$miniservercount || $miniservercount < 1) {
 			return;
 		}
 		
-		foreach ( $cfg->Miniserver as $msnr => $ms ) {
+		foreach ( $generaljson->Miniserver as $msnr => $ms ) {
 			// error_log("$msnr is $ms->Name");
 			@$miniservers[$msnr]['Name'] = $ms->Name;
 			@$miniservers[$msnr]['IPAddress'] = $ms->Ipaddress;
@@ -765,6 +774,16 @@ public static function plugindb_changed_time()
 			@$miniservers[$msnr]['Longitude'] = isset($ms->Longitude) ? $ms->Longitude : '';
 
 		}
+	}
+
+	#########################################################################
+	# INTERNAL function generaljson
+	# Returns the content of general.json, independent of the global $cfg
+	#########################################################################
+	public static function generaljson()
+	{
+		LBSystem::read_generaljson();
+		return self::$generaljson;
 	}
 
 	####################################################
@@ -875,7 +894,7 @@ public static function plugindb_changed_time()
 					$sq2 = strpos( $resp_ip, ']' );
 					if ( $sq2 !== FALSE ) {
 						$miniservers[$msnr]['IPAddress'] = substr( $resp_ip, $sq1+1, $sq2-1 );
-						$miniservers[$msnr]['Port'] = substr( $resp_ip, $sq2+2 );
+						$miniservers[$msnr]['PortHttps'] = substr( $resp_ip, $sq2+2 );
 					}
 				} else {
 					list( $miniservers[$msnr]['IPAddress'], $miniservers[$msnr]['PortHttps'] ) =  explode(":",$resp_ip, 2);
@@ -1026,11 +1045,9 @@ public static function plugindb_changed_time()
 	####################################################
 	public static function systemloglevel()
 	{
-		global $cfg;
-
-		LBSystem::read_generaljson();
-		if (isset($cfg->Base->Systemloglevel) && $cfg->Base->Systemloglevel !== '') {
-			return $cfg->Base->Systemloglevel;
+		$generaljson = LBSystem::generaljson();
+		if (isset($generaljson->Base->Systemloglevel) && $generaljson->Base->Systemloglevel !== '') {
+			return $generaljson->Base->Systemloglevel;
 		}
 		return 6;
 	}
@@ -1129,6 +1146,21 @@ public static function plugindb_changed_time()
 
 		$pinerror_file = LBHOMEDIR . "/log/system_tmpfs/securepin.errors";
 
+		// PIN checks are processed in turn (lock shared by the Perl, PHP and Python
+		// versions). A check which cannot start in time returns "locked".
+		$pinlock = @fopen(dirname($pinerror_file), 'r');
+		if ($pinlock) {
+			$until = microtime(true) + 20;
+			while (!flock($pinlock, LOCK_EX | LOCK_NB)) {
+				if (microtime(true) >= $until) {
+					error_log("SecurePIN check is busy, please try again later");
+					fclose($pinlock);
+					return 3;
+				}
+				usleep(100000);
+			}
+		}
+
 		if (file_exists($pinerror_file)) {
 			$pinerr = json_decode(file_get_contents($pinerror_file), true);
 			if (!is_array($pinerr)) { $pinerr = array(); }
@@ -1136,6 +1168,7 @@ public static function plugindb_changed_time()
 			if (isset($pinerr['locked']) && $pinerr['locked']) {
 				if (time() < ($pinerr['locked'] + 5 * 60)) {
 					error_log("SecurePIN is locked");
+					if ($pinlock) { fclose($pinlock); }
 					sleep(3);
 					return 3;
 				} else {
@@ -1143,7 +1176,7 @@ public static function plugindb_changed_time()
 					unset($pinerr['failure_count']);
 				}
 			}
-			file_put_contents($pinerror_file, json_encode($pinerr));
+			@file_put_contents($pinerror_file, json_encode($pinerr));
 		}
 
 		LBSystem::execute("sudo " . $lbssbindir . "/credentialshandler.pl checksecurepin " . escapeshellarg($securepin), $exitcode);
@@ -1163,14 +1196,18 @@ public static function plugindb_changed_time()
 			sleep($pinerr['failure_count']);
 			$pinerr['failure_count'] += 1;
 			if (empty($pinerr['failure_time'])) { $pinerr['failure_time'] = time(); }
+			$result = 1;
 			if ($pinerr['failure_count'] > 5) {
 				error_log("SecurePIN was locked");
 				$pinerr['locked'] = time();
-				file_put_contents($pinerror_file, json_encode($pinerr));
-				return 3;
+				$result = 3;
 			}
-			file_put_contents($pinerror_file, json_encode($pinerr));
-			return 1;
+			$json = json_encode($pinerr);
+			@file_put_contents($pinerror_file, $json);
+			// Check that the counter was written
+			clearstatcache();
+			if (@file_get_contents($pinerror_file) !== $json) { sleep(10); }
+			return $result;
 		}
 	}
 
@@ -1418,7 +1455,7 @@ function currtime($format = 'hr')
 		$timestr = date('Ymd_His') . '_' . $usec;
 	}
 	elseif ($format == 'iso') {
-		$timestr = date('"Y-m-d\TH:i:sO"', time());
+		$timestr = date('Y-m-d\TH:i:sO', time());
 	}
 	return $timestr;
 }

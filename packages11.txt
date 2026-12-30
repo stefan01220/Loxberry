@@ -1378,9 +1378,11 @@ ii  python3-ldb                          2:2.2.3-2~deb11u2                     a
 ii  python3-lib2to3                      3.9.2-1                               all          Interactive high-level object-oriented language (lib2to3)
 ii  python3-lxml:armhf                   4.6.3+dfsg-0.1+deb11u1                armhf        pythonic binding for the libxml2 and libxslt libraries
 ii  python3-minimal                      3.9.2-3                               armhf        minimal subset of the Python language (default python3 version)
+ii  python3-paho-mqtt                    1.5.1-1                               all          MQTT client class (Python 3)
 ii  python3-pip                          20.3.4-4+deb11u1                      all          Python package installer
 ii  python3-pkg-resources                52.0.0-4                              all          Package Discovery and Resource Access using pkg_resources
 ii  python3-pyxattr:armhf                0.7.2-1                               armhf        module for manipulating filesystem extended attributes (Python3)
+ii  python3-requests                     2.25.1+dfsg-2                         all          elegant and simple HTTP library for Python3, built for human beings
 ii  python3-samba                        2:4.13.13+dfsg-1~deb11u4              armhf        Python 3 bindings for Samba
 ii  python3-setuptools                   52.0.0-4                              all          Python3 Distutils Enhancements
 ii  python3-talloc:armhf                 2.3.1-2+b1                            armhf        hierarchical pool based memory allocator - Python3 bindings

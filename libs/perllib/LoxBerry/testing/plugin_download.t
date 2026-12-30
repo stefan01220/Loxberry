@@ -17,8 +17,9 @@ open(my $fixture, '>', $fake) or die $!;
 print {$fixture} "#!$^X\n", <<'CURL';
 use strict;
 use warnings;
-my @expected = ('-q', '-fsSLk', '--connect-timeout', '20', '--max-time', '1800',
+my @expected = ('-q', '-fsSL', '--connect-timeout', '20', '--max-time', '1800',
 	'--speed-limit', '1024', '--speed-time', '60', '--retry', '2', '-o');
+splice(@expected, 2, 0, '--proto-redir', '=https') if $ARGV[-1] =~ /^https:/;
 for my $expected (@expected) {
 	die "Unexpected curl arguments" unless shift(@ARGV) eq $expected;
 }

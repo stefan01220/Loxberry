@@ -66,6 +66,7 @@ h3.lbtitle {
 		</div>
 		<div class="flexbox" style="flex-basis:20%">
 			<TMPL_VAR NETSERVER_USERNAME>
+			<TMPL_IF NETSERVER_MOUNTOPTIONS><div class="mono"><TMPL_VAR NETSERVER_MOUNTOPTIONS ESCAPE=HTML></div></TMPL_IF>
 		</div>
 		<div class="flexbox" style="flex-basis:10%">
 			*****
@@ -178,6 +179,16 @@ $(function() {
 		<div class="lb-form-help hint"><TMPL_VAR NETSHARES.HINT_PASSWORD></div>
 	</div>
 
+	<div class="lb-form-row">
+		<div class="lb-form-label">
+			<label for="mountoptions"><TMPL_VAR NETSHARES.LABEL_MOUNTOPTIONS></label>
+		</div>
+		<div class="lb-form-field">
+			<input class="lb-input" value="" id='mountoptions' name='mountoptions' type='text' autocomplete="off" autocapitalize="none" spellcheck="false">
+		</div>
+		<div class="lb-form-help hint"><TMPL_VAR NETSHARES.HINT_MOUNTOPTIONS></div>
+	</div>
+
 	<div class="lb-actions">
 		<a class="lb-btn lb-btn-sm lb-btn-icon" id="btncancel" href="./netshares.cgi"><i class="pi pi-times"></i> <TMPL_VAR COMMON.BUTTON_CANCEL></a>
 		<button class="lb-btn lb-btn-primary lb-btn-sm lb-btn-icon" type="submit" form="main_form" name="btnsubmit" id="btnsubmit"><i class="pi pi-check"></i> <TMPL_VAR COMMON.BUTTON_SAVE></button>
@@ -209,6 +220,11 @@ $(document).ready(function() {
 		<br/>
 		<br/>
 		<TMPL_VAR WARNING>
+		<TMPL_IF MOUNTOPTIONS_REJECTED>
+		<br/>
+		<br/>
+		<TMPL_VAR NETSHARES.MOUNTOPTIONS_NOT_SAVED> <b><TMPL_VAR MOUNTOPTIONS_REJECTED ESCAPE=HTML></b>
+		</TMPL_IF>
 		<br/>
 		<br/>
 		</p>

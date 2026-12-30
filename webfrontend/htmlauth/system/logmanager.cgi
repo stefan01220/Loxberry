@@ -157,7 +157,8 @@ sub form_log
 				print "\t<summary class='lb-section-title' id='package_$package_esc'>" . ucfirst($log->{PACKAGE}) . " <span style='font-size:80%;'>(LoxBerry System Log)</span></summary>\n";
 			}
 		}
-		if (! defined($currname) or ($currname ne $log->{NAME})) {
+		# The next package may start with the same log name (e.g. 'daemon') and needs its own table
+		if (! defined($currname) or ($currname ne $log->{NAME}) or ($currpackage ne $log->{PACKAGE})) {
 			print "\t<h4>$SL{'LOGMANAGER.LOG_GROUP'} '" . ucfirst($log->{NAME}) . "'</h4>\n";
 			print "\t<div class='lb-table-scroll'>\n";
 			print "\t<table class='lb-table'>\n";

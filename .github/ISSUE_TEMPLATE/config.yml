@@ -3,9 +3,6 @@ contact_links:
   - name: Need help?
     url: https://github.com/LoxBerry-Project/Loxberry/discussions/categories/need-help
     about: Questions about installing, configuring or using LoxBerry belong in the Discussions. Deutsch ist willkommen.
-  - name: Question about a plugin
-    url: https://github.com/LoxBerry-Project/Loxberry/discussions/categories/q-a-plugins
-    about: Problems with a specific plugin are best reported in that plugin's own repository or discussed here.
   - name: Feature idea
     url: https://github.com/LoxBerry-Project/Loxberry/discussions/categories/ideas
     about: Share and discuss ideas first; concrete, agreed features become issues.

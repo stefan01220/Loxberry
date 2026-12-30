@@ -44,7 +44,9 @@ class intLog
 		}
 
 		if(!isset($this->params["loglevel"]) && isset($this->params["package"])) {
-			$this->params["loglevel"] = LBSystem::pluginloglevel($this->params["package"]);
+			# pluginloglevel() returns 0 (off) for a package that is no plugin, e.g. "core"
+			$plugin = LBSystem::plugindata($this->params["package"]);
+			$this->params["loglevel"] = isset($plugin["PLUGINDB_LOGLEVEL"]) ? $plugin["PLUGINDB_LOGLEVEL"] : null;
 		} else {
 			$this->params["loglevel_is_static"] = 1;
 		}
@@ -88,7 +90,10 @@ class intLog
 				if(empty($this->dbh)) {
 					$this->dbh = intLog::log_db_init_database();
 				}
-				$this->params["dbkey"] = intLog::log_db_query_id($this->dbh, $this);
+				# A given dbkey is already the right session
+				if(!isset($args["dbkey"])) {
+					$this->params["dbkey"] = intLog::log_db_query_id($this->dbh, $this);
+				}
 			}
 		}
 	}
@@ -169,7 +174,7 @@ class intLog
 		$this->params["logend_called"] = 1;
 		
 		// echo "LOGEND\n";
-		if(!isset($this->params["nofile"])) {
+		if(!isset($this->params["nofile"]) && $this->has_session_data()) {
 			// echo "Nofile not set\n";
 			if(!isset($this->dbh)) {
 				// echo "Init db\n";
@@ -265,6 +270,7 @@ class intLog
 	public function CRIT($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
 		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<CRITICAL>", $msg);
@@ -273,17 +279,14 @@ class intLog
 			$this->params["STATUS"] = 2;
 		}
 
-		if ($this->loglevel > 1)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<CRITICAL> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<CRITICAL> $msg");
 	}
 
 	public function ALERT($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
 		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<ALERT>", $msg);
@@ -292,39 +295,33 @@ class intLog
 			$this->params["STATUS"] = 1;
 		}
 
-		if ($this->loglevel > 0)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<ALERT> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<ALERT> $msg");
 	}
 
 	public function EMERG($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
-		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<EMERG>", $msg);
+		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<EMERGE>", $msg);
 		
 		if(!isset($this->params["STATUS"]) || $this->params["STATUS"] > 0) {
 			$this->params["STATUS"] = "0";
 		}
 
-		if ($this->loglevel >= 0)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<EMERG> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<EMERGE> $msg");
 	}
 	
 	public function STATUS($severity = null)
 	{
-		if($severity >= 0 and $severity <=7 and ( empty($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
+		// null < 4 is true in PHP, and "0" (emergency) is empty
+		if(is_numeric($severity) and $severity >= 0 and $severity <=7 and ( !isset($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
 			$this->params["STATUS"] = $severity;
 		}
-		return $this->params["STATUS"];
+		return $this->STATUS;
 		
 	}
 
@@ -344,11 +341,22 @@ class intLog
 			$this->params["LOGSTARTMESSAGE"] = $title;
 			if(!isset($this->params["nofile"]) && isset($this->params["dbkey"]) && isset($this->dbh) ) { 
 				$dbh = $this->dbh;
-				$dbh->exec("UPDATE logs_attr SET value = '" . $this->params["LOGSTARTMESSAGE"] . "' WHERE keyref = " . $this->params["dbkey"] . " AND attrib = 'LOGSTARTMESSAGE';");
+				$sth = $dbh->prepare("INSERT OR REPLACE INTO logs_attr (keyref, attrib, value) VALUES (:keyref, 'LOGSTARTMESSAGE', :value);");
+				$sth->bindValue(':keyref', $this->params["dbkey"], SQLITE3_INTEGER);
+				$sth->bindValue(':value', $title);
+				$sth->execute();
 			}
 		}
 		return $this->params["LOGSTARTMESSAGE"];
 		
+	}
+
+	// Without these values there is no session in the database. They are missing if
+	// the log was created with the dbkey of a session that cannot be continued
+	// (e.g. because it is finished).
+	private function has_session_data()
+	{
+		return isset($this->params["package"]) && isset($this->params["name"]) && isset($this->params["filename"]);
 	}
 
 	public function checkloglevel()
@@ -363,10 +371,12 @@ class intLog
 		if ( empty($this->params["loglevel_is_static"]) && ( empty($this->params["_plugindb_timestamp"] ) or LBSystem::plugindb_changed_time() != $this->params["_plugindb_timestamp"] ) ) {
 			// error_log("Next poll cycle");
 			$this->params["_plugindb_timestamp"] = LBSystem::plugindb_changed_time();
-			$newloglevel = LBSystem::pluginloglevel($this->params["package"]);
-			if( isset($newloglevel) && $newloglevel >= 0 && $newloglevel <= 7 && $newloglevel != $this->params["loglevel"] ) {
-				$oldloglevel = $this->params["loglevel"];
+			// package and loglevel can be missing if newLog was called with the dbkey of a finished session
+			$newloglevel = LBSystem::pluginloglevel($this->params["package"] ?? "");
+			$oldloglevel = $this->params["loglevel"] ?? null;
+			if( isset($newloglevel) && $newloglevel >= 0 && $newloglevel <= 7 && $newloglevel != $oldloglevel ) {
 				$this->params["loglevel"] = $newloglevel;
+				if (!isset($oldloglevel)) { return; }
 				// error_log("<INFO> User changed loglevel from $oldloglevel to $newloglevel");
 				if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
 				$this->writelog("$currtime<INFO> User changed loglevel from $oldloglevel to $newloglevel");
@@ -374,6 +384,16 @@ class intLog
 		}
 	}
 	
+	
+	// Like in Perl, a critical message is always written, and everything after it
+	// up to INFO, also if the log level is 0 (off)
+	private function raiseloglevel()
+	{
+		if (!isset($this->params["loglevel"]) || $this->params["loglevel"] < 6) {
+			$this->params["loglevel"] = 6;
+			$this->params["loglevel_is_static"] = 1;
+		}
+	}
 	
 	public function writelog($msg) {
 		
@@ -389,7 +409,7 @@ class intLog
 		
 		if (!empty($this->params["stdout"])) {fwrite(STDOUT,$msg . PHP_EOL);}
 		if (!empty($this->params["stderr"])) {fwrite(STDERR,$msg . PHP_EOL);}
-		if ($this->params["loglevel"] != 0 && !isset($this->params["nofile"]) && $this->params["filename"] != "") {file_put_contents($this->params["filename"], $msg . PHP_EOL, FILE_APPEND);}
+		if (!empty($this->params["loglevel"]) && !isset($this->params["nofile"]) && !empty($this->params["filename"])) {file_put_contents($this->params["filename"], $msg . PHP_EOL, FILE_APPEND);}
 	}
 
 	public function dbkey() 
@@ -633,9 +653,9 @@ class intLog
 		if(!isset($dbh)) { error_log("log_db_query_id: dbh not defined\n"); return; }
 		
 		# Search filename
-		$qu = "SELECT LOGKEY FROM logs WHERE FILENAME LIKE '{$p->params["filename"]}' ORDER BY LOGSTART DESC LIMIT 1;"; 
-		// error_log("log_db_queryid: Query $qu\n");
-		$res = $dbh->QUERY($qu);
+		$sth = $dbh->prepare("SELECT LOGKEY FROM logs WHERE FILENAME = :filename ORDER BY LOGSTART DESC LIMIT 1;");
+		$sth->bindValue(':filename', $p->params["filename"]);
+		$res = $sth->execute();
 		$row = $res->fetchArray(SQLITE3_ASSOC);
 		if (!empty($row["LOGKEY"])) {
 			return $row["LOGKEY"];
@@ -721,10 +741,14 @@ class intLog
 			// error_log("log_db_recreate_session: dbkey not defined. Abort.");
 			return;
 		}
+		if(!$p->has_session_data()) {
+			return;
+		}
 		
 		# Search filename
-		$qu = "SELECT LOGKEY FROM logs WHERE FILENAME LIKE '{$p->params["filename"]}' LIMIT 1;"; 
-		$res = $dbh->QUERY($qu);
+		$sth = $dbh->prepare("SELECT LOGKEY FROM logs WHERE FILENAME = :filename LIMIT 1;");
+		$sth->bindValue(':filename', $p->params["filename"]);
+		$res = $sth->execute();
 		$row = $res->fetchArray(SQLITE3_ASSOC);
 		if (!empty($row["LOGKEY"])) {
 			// error_log("log_db_recreate_session: logkey exists, nothing to do");
@@ -758,7 +782,7 @@ class intLog
 	{
 		// echo "__descruct called\n";
 		if( !isset($this->params["logend_called"]) && !isset($this->params["nofile"]) ) {
-			if( isset($this->params["dbkey"]) && isset($this->params["STATUS"]) ) {
+			if( !empty($this->params["dbkey"]) && isset($this->params["STATUS"]) ) {
 				if( !isset($this->dbh) ) {
 					$dbh = intLog::log_db_init_database();
 				} else {
@@ -1147,7 +1171,7 @@ function create_temp_logobject()
 {
 		global $stdLog;
 		global $lbpplugindir;
-		if (! defined($lbpplugindir)) {
+		if (empty($lbpplugindir)) {
 			$package = basename(__FILE__, '.php'); 
 		} else {
 			$package = $lbpplugindir;
@@ -1159,4 +1183,6 @@ function create_temp_logobject()
 			"nofile" => 1,
 			"addtime" => 1,
 		] );
+		// Plugins without log levels have -1, like Perl show everything then
+		if ($stdLog->loglevel < 0) { $stdLog->loglevel(7); }
 }

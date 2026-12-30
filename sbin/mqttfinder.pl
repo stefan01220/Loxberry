@@ -13,6 +13,7 @@ use Net::MQTT::Simple;
 # use Hash::Flatten;
 use File::Monitor;
 use Encode qw(decode encode);
+use Scalar::Util qw(refaddr);
 
 # use Data::Dumper;
 
@@ -44,6 +45,7 @@ my $mqtt_tls = 0;
 
 my $pollms = 50;
 my $datacleanup_olderthan_secs = 7*24*60*60;
+my $retained_valid_secs = 8*24*60*60;       # r counts this long (weekly verify renews it, +1 day margin)
 my $datacleanup_interval_secs = 60*60;
 
 # Debug
@@ -51,6 +53,22 @@ my $datacleanup_interval_secs = 60*60;
 # my $datacleanup_interval_secs = 10;
 
 my $mqtt_data_received = 0;
+
+# The finder shows what the broker holds (retained) plus what is published live.
+# Per topic: p = last payload, t = last live publish or value change,
+# r = time the broker last confirmed a retained message (0/undef = not retained),
+# u = 1 if the value is only known as retained: it was published at an unknown time
+# before t (missing as soon as a live publish was seen).
+# It never writes to the broker.
+my $replay_quiet_secs = 5;                  # retained replay is over after this much silence
+my $verify_interval_secs = 7*24*60*60;      # re-read the broker's retained store this often
+my $nextverify = time + $verify_interval_secs;
+my %replayseen;                             # topics delivered as retained in the current replay
+my $replay_pending = 0;
+my $replay_last = 0;
+my $conn_id = '';
+my $brokerid = '';
+my $restored_broker;
 
 my $log = LoxBerry::Log->new (
     package => 'MQTT',
@@ -73,6 +91,7 @@ $monitor->watch( $cfgfile );
 # Open Unix socket
 my $unixsock = open_unix_socket( $unixsocketpath );
 
+restore_data();
 read_config();
 	
 # Capture messages
@@ -95,6 +114,11 @@ while(1) {
 	eval {
 		$mqtt->tick();
 	};
+	check_connection();
+	replay_sweep();
+	if( time>$nextverify ) {
+		verify_retained();
+	}
 	
 	# If no data where received, sleep some time
 	if( $mqtt_data_received == 0 ) {
@@ -123,7 +147,11 @@ while(1) {
 sub received
 {
 
-	my ($topic, $message) = @_;
+	my ($topic, $message, $retain) = @_;
+
+	# A (re)connect of Net::MQTT::Simple resubscribes by itself: the broker
+	# then replays its retained store before any live message arrives.
+	check_connection();
 
 	utf8::encode($topic);
 	# LoxBerry::JSON writes UTF-8 bytes, so topic and payload must both be bytes.
@@ -140,13 +168,39 @@ sub received
 			$message = encode('UTF-8', decode('latin1', $message));
 		}
 	}
-	LOGOK "MQTT received: $topic: $message";
+	LOGOK "MQTT received: $topic: $message" . ( $retain ? " (retained)" : "" );
 
 	# Remember that we have currently have received data
 	$mqtt_data_received = 1;
 
+	my $now = Time::HiRes::time();
+
+	# An empty payload means the retained message was deleted on the broker
+	# (or there is no value at all): the topic leaves the finder as well.
+	if( $message eq '' ) {
+		delete $sendhash{$topic};
+		return;
+	}
+
+	if( $retain ) {
+		# Replay of the broker's retained store: proves that the broker holds
+		# the topic, but not that anybody still publishes it. Only a changed
+		# value counts as news and renews t.
+		$replay_last = $now;
+		$replayseen{$topic} = 1;
+		if( !defined $sendhash{$topic}{p} or $sendhash{$topic}{p} ne $message ) {
+			$sendhash{$topic}{t} = $now;
+			$sendhash{$topic}{u} = 1;
+		}
+		$sendhash{$topic}{p} = $message;
+		$sendhash{$topic}{r} = $now;
+		return;
+	}
+
+	# Live publish
 	$sendhash{$topic}{p} = $message;
-	$sendhash{$topic}{t} = Time::HiRes::time();
+	$sendhash{$topic}{t} = $now;
+	delete $sendhash{$topic}{u};
 	
 }
 
@@ -188,6 +242,17 @@ sub read_config
 		return;
 	}
 	$cfg = $newcfg;
+
+	$brokerid = ($cfg->{Mqtt}->{Brokerhost} // '') . ":" . ($cfg->{Mqtt}->{Brokerport} // '');
+
+	# A cache restored at startup belongs to the broker it was written for
+	if( defined $restored_broker ) {
+		if( $restored_broker ne $brokerid ) {
+			LOGOK "Restored topic cache is from broker $restored_broker, not $brokerid — clearing topic cache";
+			%sendhash = ();
+		}
+		undef $restored_broker;
+	}
 
 	# Clear topic cache when broker connection changes
 	if( defined $old_brokerhost &&
@@ -278,6 +343,100 @@ sub read_config
 }
 
 
+sub restore_data
+{
+	# Keep the topic cache over a finder restart (tmpfs: only a reboot clears it).
+	# Only files written by this version (with "broker") are taken over.
+	# Topics and payloads are UTF-8 bytes (see received()), so the file is read
+	# raw and decoded as bytes, the same way save_data() writes it.
+	return if !-e $datafile;
+	my $data = eval {
+		open( my $fh, '<:raw', $datafile ) or die "open: $!\n";
+		local $/;
+		my $raw = <$fh>;
+		close $fh;
+		JSON->new->decode($raw);
+	};
+	if( $@ or ref $data ne 'HASH' ) {
+		LOGWARN "Could not restore topic cache from $datafile: " . ( $@ || 'no JSON object' );
+		return;
+	}
+	if( !defined $data->{broker} or ref $data->{incoming} ne 'HASH' ) {
+		LOGINF "Topic cache in $datafile has an old format - not restored";
+		return;
+	}
+	foreach my $topic ( keys %{ $data->{incoming} } ) {
+		my $e = $data->{incoming}->{$topic};
+		next if ref $e ne 'HASH' or !defined $e->{p};
+		$sendhash{$topic} = { p => $e->{p}, t => $e->{t} // 0, r => $e->{r} // 0 };
+		$sendhash{$topic}{u} = 1 if $e->{u};
+	}
+	$restored_broker = $data->{broker};
+	LOGOK "Restored " . scalar(keys %sendhash) . " topics from $datafile";
+}
+
+sub check_connection
+{
+	# Every new connection (or resubscribe) starts with a replay of all retained messages
+	my $id = ( $mqtt and $mqtt->{socket} ) ? refaddr( $mqtt->{socket} ) . ':' . ( $mqtt->{last_connect} // 0 ) : '';
+	if( $id ne '' and $id ne $conn_id ) {
+		start_replay();
+	}
+	$conn_id = $id;
+}
+
+sub start_replay
+{
+	%replayseen = ();
+	$replay_pending = 1;
+	$replay_last = Time::HiRes::time();
+}
+
+sub replay_sweep
+{
+	# After the replay: a topic we had as retained that the broker did not deliver
+	# any more was deleted (or expired) there while we were not looking.
+	return if !$replay_pending;
+	return if !$mqtt or !$mqtt->{socket};
+	return if Time::HiRes::time() < $replay_last + $replay_quiet_secs;
+	# No retained message at all: not a proof of anything (subscription lost or
+	# not working, ACL, ...) - never empty the catalog on that.
+	return if !%replayseen;
+	$replay_pending = 0;
+	my $removed = 0;
+	foreach my $topic ( keys %sendhash ) {
+		my $e = $sendhash{$topic};
+		next if !$e->{r} or $replayseen{$topic};
+		if( ( $e->{t} // 0 ) > $e->{r} ) {
+			# still published live since: keep it, normal 7-day rule
+			$e->{r} = 0;
+		} else {
+			delete $sendhash{$topic};
+			$removed++;
+		}
+	}
+	%replayseen = ();
+	LOGOK "Retained replay finished: $removed topics no longer on the broker removed, " . scalar(keys %sendhash) . " topics";
+}
+
+sub verify_retained
+{
+	# Resubscribe once in a while to read the broker's retained store again
+	# (picks up messages that expired on the broker without a delete message).
+	$nextverify = time + $verify_interval_secs;
+	return if !$mqtt or !$mqtt->{socket};
+	LOGINF "Verifying retained topics: resubscribing #";
+	eval {
+		$mqtt->unsubscribe('#');
+		start_replay();
+		$mqtt->subscribe('#', \&received);
+	};
+	if ($@) {
+		LOGERR "Exception catched on resubscribing: $@";
+	}
+}
+
+
 sub save_data
 {
 	# Relayed topics are saved on RAMDISK for the UI, the watchdog and plugins.
@@ -285,7 +444,7 @@ sub save_data
 	# file - deleting and recreating it every second left moments without it
 	# (#1593). Topics and payloads are UTF-8 bytes (see received()), so the JSON
 	# text is written as it is, like LoxBerry::JSON->write() did.
-	my $json = eval { JSON->new->pretty->canonical(1)->encode( { incoming => \%sendhash } ) };
+	my $json = eval { JSON->new->pretty->canonical(1)->encode( { broker => $brokerid, incoming => \%sendhash } ) };
 	if ( $@ or !defined $json ) {
 		LOGERR "Could not encode topic data: $@";
 		return;
@@ -304,8 +463,13 @@ sub data_cleanup
 {
 	LOGOK "data_cleanup started: " . scalar(keys %sendhash) . " topics";
 	my $deltime = time - $datacleanup_olderthan_secs;
+	my $retainedtime = time - $retained_valid_secs;
 	foreach( keys %sendhash ) {
-		if( $sendhash{$_}->{t} < $deltime ) {
+		# Topics the broker still holds as retained stay: the finder mirrors the broker.
+		# r only counts while it is fresh (every replay renews it); an old r is treated
+		# like no r, so topics of an empty broker do not stay forever.
+		my $r = $sendhash{$_}->{r};
+		if( ( !$r or $r < $retainedtime ) and ( $sendhash{$_}->{t} // 0 ) < $deltime ) {
 			delete $sendhash{$_};
 		}
 	}

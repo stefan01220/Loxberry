@@ -170,6 +170,13 @@ function getMqttData() {
 	});
 }
 
+// Topics and payloads come from the broker, i.e. from any device in the network:
+// they are data and must never be interpreted as HTML
+function escHtml(s) {
+	return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function updateTables() {
 	// console.log("mqttData", mqttData, typeof(mqttData) );
 	html = "";
@@ -233,26 +240,26 @@ function updateTables() {
 			}
 			// console.log("Timedelta", timedelta, timedelta_color);
 			html += `<div class="topic_time">${localtime}</div>`;
-			html += `<div class="topic" style="color:${timedelta_color}">${topic}`;
-			html += `<TEXTAREA class="topicdata" style="display:none">${topic}</TEXTAREA>`;
+			html += `<div class="topic" style="color:${timedelta_color}">${escHtml(topic)}`;
+			html += `<TEXTAREA class="topicdata" style="display:none">${escHtml(topic)}</TEXTAREA>`;
 			html += `</div>`;
 			
 			if( !msg_too_long ) {
-				html += `<div class="topic_payload">${msg}`;
-				html += `<TEXTAREA class="payloaddata" style="display:none">${msg_full}</TEXTAREA>`;
+				html += `<div class="topic_payload">${escHtml(msg)}`;
+				html += `<TEXTAREA class="payloaddata" style="display:none">${escHtml(msg_full)}</TEXTAREA>`;
 				html += `</div>`;
 			}
 			else if( msg_too_long && expandTopicList[topic] !== true ) {
-				html += `<div class="topic_payload">${msg}`;
-				html += `<a href="#" class="lb-btn lb-btn-sm topicExpand" data-topic="${topic}" style="padding:1px;font-size:86%;height:12px;width:20px;">...</a>`;
-				html += `<TEXTAREA class="payloaddata" style="display:none">${msg_full}</TEXTAREA>`;
+				html += `<div class="topic_payload">${escHtml(msg)}`;
+				html += `<a href="#" class="lb-btn lb-btn-sm topicExpand" data-topic="${escHtml(topic)}" style="padding:1px;font-size:86%;height:12px;width:20px;">...</a>`;
+				html += `<TEXTAREA class="payloaddata" style="display:none">${escHtml(msg_full)}</TEXTAREA>`;
 				html += `</div>`;
 				
 			}
 			else if ( msg_too_long ) {
-				html += `<div class="topic_payload">${msg_full}`;
-				html += `<a href="#" class="lb-btn lb-btn-sm topicExpand" data-topic="${topic}" style="padding:1px;font-size:86%;height:12px;width:20px;">^</a>`;
-				html += `<TEXTAREA class="payloaddata" style="display:none">${msg_full}</TEXTAREA>`;
+				html += `<div class="topic_payload">${escHtml(msg_full)}`;
+				html += `<a href="#" class="lb-btn lb-btn-sm topicExpand" data-topic="${escHtml(topic)}" style="padding:1px;font-size:86%;height:12px;width:20px;">^</a>`;
+				html += `<TEXTAREA class="payloaddata" style="display:none">${escHtml(msg_full)}</TEXTAREA>`;
 				html += `</div>`;
 				
 			}

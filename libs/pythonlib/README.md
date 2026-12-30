@@ -6,8 +6,8 @@ API 1:1 (same function names, same dict keys) so code and knowledge carry over
 between Perl, PHP and Python.
 
 Supported Python versions: **3.9 (Bullseye), 3.11 (Bookworm), 3.13 (Trixie)**.
-Only the Python standard library plus `requests` (already installed on
-LoxBerry) is used.
+Only the Python standard library plus the Debian packages `python3-requests`
+and `python3-paho-mqtt` (both installed with LoxBerry) is used.
 
 ## Using the libraries in a plugin
 

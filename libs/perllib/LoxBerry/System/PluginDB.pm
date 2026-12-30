@@ -69,6 +69,11 @@ sub plugin
 				
 				# print STDERR "paramkey $paramkey value $params{'autoupdate'}\n";
 				
+				# The installer renames a plugin whose name or folder is already
+				# in use. The plugin itself always sends its original name, so
+				# keep the name and folder it was installed with.
+				next if ( ($paramkey eq 'name' or $paramkey eq 'folder') and $self->{$paramkey} );
+				
 				### Special treatment for autoupdate
 				if ( $paramkey eq 'autoupdate' ) {
 					if ( $params{'autoupdate'} eq "0" ) {

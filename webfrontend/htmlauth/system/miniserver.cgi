@@ -118,6 +118,7 @@ if ($cgi->param("action") && $cgi->param("action") eq "fetchgeo") {
 
 	my $transport = $preferhttps ? 'https' : 'http';
 	my $actualport = $preferhttps ? $porthttps : $port;
+	my $hostport = "$ip:$actualport";
 
 	if ($useclouddns && $clouddns) {
 		my $clouddns_addr = $cfg->{Base}->{Clouddnsuri} || 'dns.loxonecloud.com';
@@ -125,9 +126,9 @@ if ($cgi->param("action") && $cgi->param("action") eq "fetchgeo") {
 		my $dns_resp = $ua_dns->get("http://$clouddns_addr?getip&snr=$clouddns&json=true");
 		if ($dns_resp->is_success) {
 			my $dns_data = eval { decode_json($dns_resp->content) };
-			$ip = $dns_data->{IP} if $dns_data && $dns_data->{IP};
-			$ip =~ s/[\[\]]//g;
-			($ip, $actualport) = split(':', $ip, 2) if $ip =~ /:/;
+			# Address and port in one string, separate for HTTP and HTTPS
+			my $dns_addr = $dns_data ? $dns_data->{ $preferhttps ? 'IPHTTPS' : 'IP' } : undef;
+			$hostport = $dns_addr if $dns_addr;
 		}
 	}
 
@@ -135,7 +136,7 @@ if ($cgi->param("action") && $cgi->param("action") eq "fetchgeo") {
 	$ua->ssl_opts( verify_hostname => 0, SSL_verify_mode => 0 ) if $preferhttps;
 	my $enc_user = uri_escape($user);
 	my $enc_pass = uri_escape($pass);
-	my $url = "$transport://$enc_user:$enc_pass\@$ip:$actualport/data/LoxApp3.json";
+	my $url = "$transport://$enc_user:$enc_pass\@$hostport/data/LoxApp3.json";
 	my $response = $ua->get($url);
 
 	if ($response->is_success) {
@@ -143,7 +144,10 @@ if ($cgi->param("action") && $cgi->param("action") eq "fetchgeo") {
 		if ($data && $data->{msInfo}) {
 			my $msinfo = $data->{msInfo};
 			$resp{success}   = 1;
+			# general.json is handled as UTF-8 bytes. Characters would be written as
+			# Latin-1, and then PHP and Python cannot read general.json any more.
 			$resp{location}  = $msinfo->{location}  // '';
+			utf8::encode($resp{location});
 			$resp{latitude}  = $msinfo->{latitude}  // '';
 			$resp{longitude} = $msinfo->{longitude} // '';
 			# Save to general.json
@@ -161,7 +165,7 @@ if ($cgi->param("action") && $cgi->param("action") eq "fetchgeo") {
 		$resp{success} = 0;
 		$resp{error}   = $response->status_line;
 	}
-	print header('application/json');
+	print header('application/json; charset=utf-8');
 	print to_json(\%resp);
 	exit;
 }
@@ -191,7 +195,7 @@ if ($cgi->param("action") && $cgi->param("action") eq "getcredentials") {
 			};
 		}
 	}
-	print header(-type => 'application/json', -Cache_Control => 'no-store');
+	print header(-type => 'application/json; charset=utf-8', -Cache_Control => 'no-store');
 	print to_json(\%resp);
 	exit;
 }

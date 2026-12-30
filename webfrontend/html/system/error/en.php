@@ -26,7 +26,7 @@
            }
     			case ("404"):
            {
-							echo "The URL ".$_SERVER["REDIRECT_URL"]." does not exist.";
+							echo "The URL ".htmlspecialchars($_SERVER["REDIRECT_URL"], ENT_QUOTES | ENT_SUBSTITUTE, "UTF-8")." does not exist.";
               break;
            }
     			case ("405"):
