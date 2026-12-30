@@ -144,6 +144,10 @@ class LBAuth
 	private static function _store_encode($data)
 	{
 		$copy = $data;
+		// Without a token PHP would write "users": [], and Perl and Python stop at a list
+		foreach ($copy as $serial => $entry) {
+			if (is_array($entry) && isset($entry['users']) && !$entry['users']) { unset($copy[$serial]['users']); }
+		}
 		self::_ksort_deep($copy);
 		return json_encode($copy, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	}

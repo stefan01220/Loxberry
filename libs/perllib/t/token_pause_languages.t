@@ -275,6 +275,17 @@ for my $first ( sort keys %run ) {
 	is( requests()->{refused}, 1, "wrong password seen by $first: the others do not ask" );
 }
 
+# The first language drops the only token, the others use the same tokens.json afterwards
+for my $first ( sort keys %run ) {
+	for my $then ( grep { $_ ne $first } sort keys %run ) {
+		ten_calls( $first, 2, 1, password => 'new' );
+		configure( 'Token, saved', 'new' );
+		is( processes( [ $run{$then}->( 2, 5 ) ] ), '77777', "token dropped by $first, new password saved: values with $then" );
+		ten_calls( $first, 2, 1, rights => 4 );
+		is( processes( [ $run{$then}->( 2, 5 ) ] ), '77777', "token dropped by $first, missing right: values with $then" );
+	}
+}
+
 # At the same time: at most the login each process has already started
 fresh();
 mode( password => 'new' );
