@@ -542,6 +542,23 @@ async def main():
 	await values(("vi0", "2"))
 	check("401 only in the answer text counts as refused", status("vi0"), 401)
 
+	# --- locked before there is a token: the password must not be sent either
+	for code in (403, 429):
+		for part in ("cfg/api", "getkey2", "gettoken"):
+			setup()
+			ms1.special = {part: (code, "", {}), "sps/io": (code, "", {})}
+			await values(*many)
+			check(f"{code} from {part}, no token yet: no Basic Auth",
+			      (len([1 for r in ms1.requests if r[2] == "basic"]), status("vi0")), (0, code))
+			check(f"{code} from {part}, no token yet: HTTP is paused",
+			      (gw._guard("1").paused(clock[0]), len(ms1.of("cfg/api")) < 10), (True, True))
+			ms1.special = {}
+			ms1.reset()
+			await after(max(0, gw._guard("1").pause_until - clock[0]) + 1)
+			await after(120)
+			check(f"{code} from {part}, no token yet: afterwards with the token",
+			      (len(ms1.of("sps/io", "token")) > 0, len(ms1.of("sps/io", "basic"))), (True, 0))
+
 	# --- restart check without the right for it
 	setup()
 	ms1.special["lan/txp"] = (403, "", {}, "token only")

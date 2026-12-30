@@ -466,8 +466,8 @@ def _token_load(ms_id: str, refused: "str | None") -> dict:
         return tok
 
 
-async def _token_ensure(ms_id: str, st: TokenLogin) -> "tuple[str, bool]":
-    """Make sure st.tok can be used. Returns ("ok" | "basic" | "refused", new)."""
+async def _token_ensure(ms_id: str, st: TokenLogin) -> "tuple[str | int, bool]":
+    """Make sure st.tok can be used. Returns ("ok" | "basic" | HTTP status, new)."""
     now = time.monotonic()
     if st.tok is not None and now < st.refresh_at:
         return "ok", False
@@ -499,7 +499,11 @@ async def _token_ensure(ms_id: str, st: TokenLogin) -> "tuple[str, bool]":
         raise ConnectionError(f"no token: {message}")
     if error == "badcredentials":
         LOGERR(f"MS{ms_id} refuses user and password when asked for a token")
-        return "refused", False
+        return 401, False
+    if tok.get("code") in (403, 429):
+        # Locked: no request with the password now, the firewall guard pauses HTTP
+        LOGWARN(f"MS{ms_id}: no token, the Miniserver is locked ({message})")
+        return tok["code"], False
     _token_give_up(ms_id, st, f"{error}: {message}", TOKEN_RETRY_AFTER_S.get(error, TOKEN_RETRY_S))
     return "basic", False
 
@@ -551,7 +555,7 @@ async def _token_get(session, ms: dict, path: str, basic_if_refused: bool) -> "T
         for attempt in (1, 2):
             state, new = await _token_ensure(ms_id, st)
             if state != "ok":
-                return TokenAnswer(401) if state == "refused" else None
+                return TokenAnswer(state) if isinstance(state, int) else None
             try:
                 answer = await _token_fetch(session, ms, path, st.tok)
             except TokenUnusable as exc:
