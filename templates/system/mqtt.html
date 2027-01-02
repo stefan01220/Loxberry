@@ -256,6 +256,9 @@
 	<div v-show="data_save_error" id="data_save_error" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-danger);font-size:var(--lb-font-sm)">
 		<TMPL_VAR MQTT.MSG_SAVE_ERROR>
 	</div>
+	<div v-show="mosq_error" id="mosq_error" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-danger);font-size:var(--lb-font-sm)">
+		<TMPL_VAR MQTT.MSG_MOSQ_ERROR>
+	</div>
 
 </div>
 
@@ -312,7 +315,8 @@
 			data_changed: false,
 			data_saved: false,
 			data_save_error: false,
-			port_error: false
+			port_error: false,
+			mosq_error: false
 
 		};
 	  },
@@ -335,12 +339,23 @@
 				return /^[0-9]+$/.test(port) && port >= 1 && port <= 65535;
 			},
 
+			// Applies the stored settings. Resolves with false if Mosquitto does not run with them
+			applyMosquitto() {
+				return fetch('/admin/system/ajax/ajax-mqtt.php?ajax=mosquitto_set')
+				.then( function(response) {
+					if (!response.ok) throw new Error('mosquitto_set: HTTP ' + response.status);
+					return response.json();
+				})
+				.then( function(data) { return data.success; } );
+			},
+
 			// Resolves with true if the settings are stored and active, otherwise false
 			saveApply() {
 				console.log("Called Save and Apply");
 
 				this.data_save_error = false;
 				this.port_error = false;
+				this.mosq_error = false;
 				if (this.Mqtt.Uselocalbroker === 'true') {
 					// This field is locked for the local broker
 					if (!this.validPort(this.Mqtt.Brokerport)) this.Mqtt.Brokerport = 1883;
@@ -365,23 +380,35 @@
 					console.log(response);
 					if (!response.ok) throw new Error('general.json: HTTP ' + response.status);
 					// Wait for it: a restart must not run while the config is written
-					return fetch('/admin/system/ajax/ajax-mqtt.php?ajax=mosquitto_set');
+					return self.applyMosquitto();
 				})
-				.then( function(response) {
-					if (!response.ok) throw new Error('mosquitto_set: HTTP ' + response.status);
-					self.data_saved = true;
-					setTimeout(function() { self.data_saved = false; }, 4000);
+				.then( function(running) {
 					self.data_changed = false;
+					if (!running) return false;
 					// Auto-create TLS cert if TLS enabled and no cert exists yet
 					if (self.Mqtt.Uselocalbroker === 'true' && self.Mqtt.Tlsenabled === 'true') {
 						return Promise.resolve($.post(mqtt_ajax, { ajax: 'mqtt_tls_cert_status' }))
 						.then(function(statusData) {
-							return statusData.exists ? self.tlsUpdateCertStatus() : self.tlsCreateCert();
+							if (statusData.exists) {
+								self.tlsUpdateCertStatus();
+								return false;
+							}
+							return Promise.resolve(self.tlsCreateCert()).then(function() { return true; });
 						})
-						.catch(function() {});	// the certificate status shows the error
+						.catch(function() { return false; })	// the certificate status shows the error
+						.then(function(created) {
+							// Mosquitto opens the TLS port only after the certificate was created: check again
+							return created ? self.applyMosquitto() : true;
+						});
 					}
+					return true;
 				})
-				.then( function() { return true; } )
+				.then( function(running) {
+					self.mosq_error = !running;
+					self.data_saved = running;
+					setTimeout(function() { self.data_saved = false; }, 4000);
+					return running;
+				})
 				.catch( function(error) {
 					console.log(error);
 					self.data_save_error = true;

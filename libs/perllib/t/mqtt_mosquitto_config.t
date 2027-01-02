@@ -23,7 +23,9 @@ $script =~ s{(["\s])/etc/(mosquitto|systemd)}{$1$home/etc/$2}g;
 $script =~ s{if \( \$> != 0 \)}{if (0)};
 unlike( $script, qr{["\s]/etc/(?:mosquitto|systemd)|\$> != 0}, 'no path to the real configuration' ) or BAIL_OUT('mqtt-handler.pl changed');
 spew( "$home/sbin/mqtt-handler.pl", $script );
-spew( "$home/stubs/$_", "#!/bin/sh\necho \"$_ \$*\" >> $home/calls\n", 0755 ) for qw(systemctl pkill pgrep chown mosquitto_passwd su sudo);
+spew( "$home/stubs/$_", "#!/bin/sh\necho \"$_ \$*\" >> $home/calls\n", 0755 ) for qw(pkill pgrep chown mosquitto_passwd su sudo);
+# The file "down" stands for a Mosquitto that does not start
+spew( "$home/stubs/systemctl", "#!/bin/sh\necho \"systemctl \$*\" >> $home/calls\n[ \"\$1\" != is-active ] || [ ! -e $home/down ]\n", 0755 );
 spew( "$home/sbin/mqtt-cert-handler.sh", <<"SH", 0755 );
 #!/bin/sh
 cd $home/etc/mosquitto/tls
@@ -77,6 +79,18 @@ ok( !restarted(), 'nothing changed: no restart' );
 like( slurp("$home/calls"), qr/^pkill -HUP mosquitto$/m, 'but a reload, for the users' );
 run( 'mosquitto_set', Brokerpass => 'other' );
 ok( !restarted(), 'only the password changed: no restart' );
+
+# The page shows an error if Mosquitto does not run with the new settings
+run('mosquitto_set');
+is( $out, "{\"success\":true}\n", 'Mosquitto runs: success' );
+spew( "$home/down", '' );
+run( 'mosquitto_set', Websocketport => 80 );
+is( $out, "{\"success\":false}\n", 'Mosquitto does not start: no success' );
+like( slurp("$home/stderr") . slurp("$home/log/system_tmpfs/mqtt-handler.log"), qr/Mosquitto is not running/, 'and it is in the log' );
+run( 'mosquitto_set', Uselocalbroker => 'false' );
+is( $out, "{\"success\":true}\n", 'external broker: the local Mosquitto does not count' );
+unlink "$home/down";
+run('mosquitto_set');
 
 # Certificates
 my %tls = ( Tlsenabled => 'true', Tlsport => 8883 );

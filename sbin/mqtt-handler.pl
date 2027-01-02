@@ -49,6 +49,8 @@ if( $action eq "updateconfig" ) {
 elsif( $action eq "mosquitto_set" ) {
 	read_configs();
 	mosquitto_set();
+	# For the MQTT settings page
+	print '{"success":' . ( mosquitto_ok() ? 'true' : 'false' ) . "}\n";
 }
 
 elsif( $action eq "mosquitto_purgedb" ) {
@@ -447,6 +449,16 @@ sub mosquitto_restart
 	`systemctl restart mosquitto`;
 }
 
+# Returns 0 if the local broker should run, but does not, for example because
+# another program already uses one of its ports.
+sub mosquitto_ok
+{
+	LOGDEB "mosquitto_ok";
+	return 1 if !is_enabled($generalcfg->{Mqtt}->{Uselocalbroker});
+	return 1 if system('systemctl is-active --quiet mosquitto') == 0;
+	LOGERR "Mosquitto is not running. The reason is in mosquitto.log, for example a port that is used by another program.";
+	return 0;
+}
 
 # Ports of the listeners. Mosquitto does not start at all if one listener has no
 # valid port or if two use the same one, so an invalid port is replaced by the

@@ -283,7 +283,8 @@ elseif( $ajax == "resend_one" ) {
 }
 
 elseif( $ajax == "mosquitto_set" ) {
-	exec("sudo $lbhomedir/sbin/mqtt-handler.pl action=mosquitto_set" );
+	# Answers with {"success":false} if Mosquitto does not run with the new settings
+	passthru("sudo $lbhomedir/sbin/mqtt-handler.pl action=mosquitto_set 2>/dev/null");
 }
 
 elseif( $ajax == 'publish_json' ) {
